@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CT DICOM ビューワー | フォルダ読み込み・画像表示</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101821; color: #e5edf5; }
+body { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+h1 { font-size: clamp(1.5rem, 4vw, 2.3rem); margin: 0 0 .5rem; }
+h2 { font-size: 1.2rem; margin: 0 0 1rem; }
+p { color: #bccbd9; }
+section { background: #182430; border: 1px solid #354859; border-radius: .8rem; padding: 1.25rem; margin: 1rem 0; }
+.controls { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr)); }
+label { display: grid; gap: .4rem; }
+input, select { font: inherit; min-width: 0; max-width: 100%; padding: .55rem; color: inherit; background: #101821; border: 1px solid #506579; border-radius: .35rem; }
+progress { width: 100%; accent-color: #68dec1; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+th, td { padding: .55rem .4rem; border-bottom: 1px solid #354859; text-align: left; overflow-wrap: anywhere; vertical-align: top; }
+th { width: 40%; font-weight: 500; }
+code, small { color: #b4c7d8; }
+li { overflow-wrap: anywhere; margin: .3rem 0; }
+summary { cursor: pointer; }
+.view-grid { display: grid; align-items: start; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); margin-top: 1.25rem; }
+.viewport { display: grid; place-items: center; min-height: 16rem; background: #05090e; border: 1px solid #354859; border-radius: .35rem; }
+.slice-control { margin-top: .85rem; }
+.slice-control label { display: flex; justify-content: space-between; gap: .5rem; }
+.slice-control input { display: block; width: 100%; margin: .4rem 0 0; padding: 0; accent-color: #68dec1; }
+canvas { display: block; max-width: 100%; max-height: 70vh; height: auto; }
+canvas[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+<h1>CT DICOM ビューワー</h1>
+<p>ステップ1｜フォルダ読み込み・画像表示</p>
+</header>
+<main>
+<section aria-labelledby="load-heading">
+<h2 id="load-heading">フォルダを開く</h2>
+<label>CT DICOM が入ったフォルダ（サブフォルダも対象）
+<input id="folder" type="file" webkitdirectory multiple>
+</label>
+<p id="status" role="status">フォルダを選択してください。ファイルは Chrome 内で処理します。</p>
+<progress id="progress" aria-label="ファイル確認の進捗" hidden></progress>
+<details id="skipped" hidden><summary id="skip-summary"></summary><ul id="skip-list"></ul></details>
+</section>
+<section id="inspection" aria-labelledby="inspect-heading" hidden>
+<h2 id="inspect-heading">シリーズと画像を選択</h2>
+<div class="controls">
+<label>シリーズ<select id="series"></select></label>
+<label>DICOM ファイル<select id="image"></select></label>
+</div>
+<p id="series-info"></p>
+<div class="view-grid">
+<div>
+<h2>CT 原画像</h2>
+<div class="viewport"><canvas id="slice" aria-label="選択したCT画像" hidden></canvas></div>
+<div class="slice-control">
+<label for="slice-slider">スライス <span id="slice-position"></span></label>
+<input id="slice-slider" type="range" min="1" max="1" step="1" value="1" disabled>
+</div>
+<p id="image-status" role="status"></p>
+</div>
+<div>
+<h2>DICOM タグ・撮影情報</h2>
+<table aria-label="選択ファイルのDICOMタグ"><tbody id="tags"></tbody></table>
+</div>
+</div>
+</section>
+</main>
+<script>
+'use strict';
+
+const fieldDefinitions = [
+  [0x00080005, '文字集合'],
+  [0x00080016, 'SOP Class UID'],
+  [0x00080018, 'SOP Instance UID'],
+  [0x00080060, 'Modality'],
+  [0x00080070, 'メーカー'],
+  [0x00081030, '検査記述'],
+  [0x0008103e, 'シリーズ記述'],
+  [0x00081090, '装置名'],
+  [0x00180050, 'スライス厚 (mm)'],
+  [0x00180060, '管電圧 (kV)'],
+  [0x00180088, 'スライス間隔 (mm)'],
+  [0x00181030, 'プロトコル名'],
+  [0x00181150, '照射時間 (ms)'],
+  [0x00181151, '管電流 (mA)'],
+  [0x00181152, '管電流時間積 (mAs)'],
+  [0x00181210, '再構成関数'],
+  [0x00189345, 'CTDIvol (mGy)', 'FD'],
+  [0x0020000d, 'Study Instance UID'],
+  [0x0020000e, 'Series Instance UID'],
+  [0x00200011, 'Series Number'],
+  [0x00200013, 'Instance Number'],
+  [0x00200032, 'Image Position (Patient)'],
+  [0x00200037, 'Image Orientation (Patient)'],
+  [0x00280002, 'Samples per Pixel', 'US'],
+  [0x00280004, 'Photometric Interpretation'],
+  [0x00280008, 'Number of Frames'],
+  [0x00280010, 'Rows', 'US'],
+  [0x00280011, 'Columns', 'US'],
+  [0x00280030, 'Pixel Spacing (mm)'],
+  [0x00280100, 'Bits Allocated', 'US'],
+  [0x00280101, 'Bits Stored', 'US'],
+  [0x00280102, 'High Bit', 'US'],
+  [0x00280103, 'Pixel Representation', 'US'],
+  [0x00281050, 'Window Center'],
+  [0x00281051, 'Window Width'],
+  [0x00281052, 'Rescale Intercept'],
+  [0x00281053, 'Rescale Slope'],
+  [0x00281056, 'VOI LUT Function']
+];
+
+const fields = new Map(fieldDefinitions.map(([tag, , type]) => [tag, type || 'text']));
+const ctClasses = new Set(['1.2.840.10008.5.1.4.1.1.2', '1.2.840.10008.5.1.4.1.1.2.1', '1.2.840.10008.5.1.4.1.1.2.2']);
+const implicitUID = '1.2.840.10008.1.2';
+const explicitUID = implicitUID + '.1';
+const bigEndianUID = implicitUID + '.2';
+const longVRs = new Set('OB OD OF OL OV OW SQ SV UC UN UR UT UV'.split(' '));
+const ascii = new TextDecoder('windows-1252');
+const pageSize = 64 * 1024;
+const pixelTag = 0x7fe00010;
+
+class FileReaderCache {
+  constructor(file) {
+    this.file = file;
+    this.start = -1;
+    this.page = new DataView(new ArrayBuffer(0));
+  }
+
+  async view(offset, length) {
+    if (offset < 0 || offset + length > this.file.size) {
+      throw new Error('ファイルが途中で切れています');
+    }
+    if (offset < this.start || offset + length > this.start + this.page.byteLength) {
+      const buffer = await this.file.slice(offset, offset + Math.max(pageSize, length)).arrayBuffer();
+      this.start = offset;
+      this.page = new DataView(buffer);
+    }
+    return new DataView(this.page.buffer, offset - this.start, length);
+  }
+}
+
+function bytesToText(view, decoder = ascii) {
+  return decoder.decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)).replace(/[\0 ]+$/gu, '');
+}
+
+async function readElement(reader, offset, explicit, little) {
+  const header = await reader.view(offset, 8);
+  const group = header.getUint16(0, little);
+  const tag = group * 65536 + header.getUint16(2, little);
+  let start = offset + 8;
+  let length;
+  if (!explicit || group === 0xfffe) {
+    length = header.getUint32(4, little);
+  } else {
+    const vr = String.fromCharCode(header.getUint8(4), header.getUint8(5));
+    if (!/^[A-Z]{2}$/u.test(vr)) throw new Error('DICOM タグの形式が不正です');
+    if (longVRs.has(vr)) {
+      length = (await reader.view(offset + 8, 4)).getUint32(0, little);
+      start += 4;
+    } else {
+      length = header.getUint16(6, little);
+    }
+  }
+  const end = length === 0xffffffff ? null : start + length;
+  if (end !== null && end > reader.file.size) throw new Error('タグの値が途中で切れています');
+  return { tag, start, end, length };
+}
+
+function textDecoderFor(characterSet) {
+  const names = {
+    'ISO_IR 192': 'utf-8', 'ISO_IR 100': 'iso-8859-1',
+    'ISO_IR 13': 'shift_jis', 'GB18030': 'gb18030', 'GBK': 'gbk'
+  };
+  if (characterSet.includes('ISO 2022 IR 87')) return new TextDecoder('iso-2022-jp');
+  return Object.hasOwn(names, characterSet) ? new TextDecoder(names[characterSet]) : ascii;
+}
+
+async function readDicom(file) {
+  const reader = new FileReaderCache(file);
+  if (file.size < 132 || bytesToText(await reader.view(128, 4)) !== 'DICM') {
+    throw new Error('DICM 識別子のある DICOM ファイルではありません');
+  }
+
+  let offset = 132;
+  let syntax = '';
+  while (offset + 8 <= file.size && (await reader.view(offset, 2)).getUint16(0, true) === 2) {
+    const element = await readElement(reader, offset, true, true);
+    if (element.end === null) throw new Error('ファイルメタ情報が不正です');
+    if (element.tag === 0x00020010 && element.length <= 66) {
+      syntax = bytesToText(await reader.view(element.start, element.length));
+    }
+    offset = element.end;
+  }
+
+  const encapsulated = /^1\.2\.840\.10008\.1\.2\.(4\.\d+|5|8\.1)$/u.test(syntax);
+  if (![implicitUID, explicitUID, bigEndianUID].includes(syntax) && !encapsulated) {
+    throw new Error('未対応または未記録の Transfer Syntax UID');
+  }
+  const explicit = syntax !== implicitUID;
+  const little = syntax !== bigEndianUID;
+  const values = new Map();
+  const delimiters = [];
+  let decoder = ascii;
+  let pixelData = null;
+
+  while (offset + 8 <= file.size) {
+    const element = await readElement(reader, offset, explicit, little);
+    const { tag, start, end, length } = element;
+    if (tag === 0xfffee00d || tag === 0xfffee0dd) {
+      if (length !== 0 || delimiters.pop() !== tag) throw new Error('DICOM シーケンスが不正です');
+    } else if (!delimiters.length && tag === pixelTag) {
+      if (length === 0 || start >= file.size || (end === null) !== encapsulated) {
+        throw new Error('Pixel Data の形式が不正です');
+      }
+      pixelData = { offset: start, length: end === null ? null : length };
+      break;
+    } else if (end === null) {
+      delimiters.push(tag === 0xfffee000 ? 0xfffee00d : 0xfffee0dd);
+    } else if (!delimiters.length && fields.has(tag) && length > 0 && length <= 4096) {
+      const view = await reader.view(start, length);
+      const type = fields.get(tag);
+      let value;
+      if (type === 'US') value = length === 2 ? String(view.getUint16(0, little)) : '';
+      else if (type === 'FD') value = length === 8 ? String(view.getFloat64(0, little)) : '';
+      else value = bytesToText(view, decoder);
+      values.set(tag, value);
+      if (tag === 0x00080005) decoder = textDecoderFor(value);
+    }
+    offset = end ?? start;
+  }
+
+  if (values.get(0x00080060) !== 'CT' || !ctClasses.has(values.get(0x00080016))) {
+    throw new Error('CT 画像オブジェクトの対象外です');
+  }
+  if (!pixelData || !values.get(0x0020000d) || !values.get(0x0020000e) || !values.get(0x00080018)
+      || !Number(values.get(0x00280010)) || !Number(values.get(0x00280011))) {
+    throw new Error('画像の識別情報、寸法、または Pixel Data が不足しています');
+  }
+  return { file, syntax, encapsulated, values, pixelData };
+}
+
+const byId = id => document.getElementById(id);
+const folder = byId('folder');
+const series = byId('series');
+const image = byId('image');
+const sliceSlider = byId('slice-slider');
+const status = byId('status');
+const progress = byId('progress');
+let seriesList = [];
+let renderRequest = 0;
+
+function firstNumber(value) {
+  const first = value?.split('\\')[0]?.trim();
+  return first ? Number(first) : NaN;
+}
+
+async function readSlice(record) {
+  const get = tag => record.values.get(tag);
+  if (record.encapsulated) throw new Error('圧縮DICOMの画素表示には対応していません');
+  if (get(0x00080016) !== '1.2.840.10008.5.1.4.1.1.2' || numberOfFrames(record) !== 1) {
+    throw new Error('画像表示は従来型の単一フレームCTに対応しています');
+  }
+  const rows = Number(get(0x00280010));
+  const cols = Number(get(0x00280011));
+  const allocated = Number(get(0x00280100));
+  const stored = Number(get(0x00280101));
+  const high = Number(get(0x00280102));
+  const representation = Number(get(0x00280103));
+  const photo = get(0x00280004);
+  if (![8, 16].includes(allocated) || !Number.isInteger(stored) || stored < 1 || stored > allocated
+      || high !== stored - 1 || ![0, 1].includes(representation) || get(0x00280002) !== '1'
+      || !['MONOCHROME1', 'MONOCHROME2'].includes(photo)) {
+    throw new Error('対応外または不完全な画素形式です');
+  }
+  const count = rows * cols;
+  if (count > 16777216) throw new Error('画像寸法が表示上限を超えています');
+  const bytes = count * (allocated / 8);
+  if (record.pixelData.length !== bytes + bytes % 2) throw new Error('Pixel Data の長さが画像寸法と一致しません');
+  const slope = get(0x00281053) === undefined ? 1 : firstNumber(get(0x00281053));
+  const intercept = get(0x00281052) === undefined ? 0 : firstNumber(get(0x00281052));
+  if (!Number.isFinite(slope) || slope === 0 || !Number.isFinite(intercept)) {
+    throw new Error('Rescale Slope または Intercept が不正です');
+  }
+  const center = firstNumber(get(0x00281050));
+  const width = firstNumber(get(0x00281051));
+  const voi = get(0x00281056) || 'LINEAR';
+  const useDicomWindow = Number.isFinite(center) && Number.isFinite(width)
+    && (voi === 'LINEAR' ? width >= 1 : ['LINEAR_EXACT', 'SIGMOID'].includes(voi) && width > 0);
+  const wl = useDicomWindow ? center : 40;
+  const ww = useDicomWindow ? width : 400;
+  const mode = useDicomWindow ? voi : 'LINEAR';
+  const windowCenter = mode === 'LINEAR' ? wl - 0.5 : wl;
+  const windowWidth = mode === 'LINEAR' ? ww - 1 : ww;
+  const offset = record.pixelData.offset;
+  const raw = new DataView(await record.file.slice(offset, offset + bytes).arrayBuffer());
+  const little = record.syntax !== bigEndianUID;
+  const scale = 2 ** stored;
+  const rgba = new Uint8ClampedArray(count * 4);
+  const invert = photo === 'MONOCHROME1';
+  for (let index = 0; index < count; index++) {
+    const word = allocated === 16 ? raw.getUint16(index * 2, little) : raw.getUint8(index);
+    const bits = word % scale;
+    const sample = representation === 1 && bits >= scale / 2 ? bits - scale : bits;
+    const value = sample * slope + intercept;
+    let gray;
+    if (mode === 'SIGMOID') gray = 255 / (1 + Math.exp(-4 * (value - wl) / ww));
+    else if (windowWidth === 0) gray = value > windowCenter ? 255 : 0;
+    else gray = Math.max(0, Math.min(255, ((value - windowCenter) / windowWidth + 0.5) * 255));
+    const level = invert ? 255 - gray : gray;
+    const pixel = index * 4;
+    rgba[pixel] = rgba[pixel + 1] = rgba[pixel + 2] = level;
+    rgba[pixel + 3] = 255;
+  }
+  return { rows, cols, rgba, ww, wl, useDicomWindow };
+}
+
+async function showSlice(record) {
+  const request = ++renderRequest;
+  const canvas = byId('slice');
+  const feedback = byId('image-status');
+  canvas.hidden = true;
+  feedback.textContent = '画像を読み込み中…';
+  try {
+    const slice = await readSlice(record);
+    if (request !== renderRequest) return;
+    canvas.width = slice.cols;
+    canvas.height = slice.rows;
+    const context = canvas.getContext('2d');
+    context.putImageData(new ImageData(slice.rgba, slice.cols, slice.rows), 0, 0);
+    canvas.hidden = false;
+    feedback.textContent = slice.cols + ' × ' + slice.rows + ' px ｜ WW ' + slice.ww
+      + ' / WL ' + slice.wl + (slice.useDicomWindow ? '（DICOM）' : '（初期値）');
+  } catch (error) {
+    if (request === renderRequest) feedback.textContent = error.message;
+  }
+}
+
+function filePath(file) {
+  return file.webkitRelativePath || file.name;
+}
+
+function numberOfFrames(record) {
+  const count = Number(record.values.get(0x00280008));
+  return Number.isSafeInteger(count) && count > 0 ? count : 1;
+}
+
+function instanceNumber(record) {
+  return Number(record.values.get(0x00200013) || Number.MAX_SAFE_INTEGER);
+}
+
+function appendTag(label, value) {
+  const row = byId('tags').insertRow();
+  const heading = document.createElement('th');
+  heading.scope = 'row';
+  heading.textContent = label;
+  row.append(heading);
+  row.insertCell().textContent = value;
+}
+
+function showImage() {
+  const records = seriesList[series.selectedIndex];
+  const record = records?.[image.selectedIndex];
+  byId('tags').replaceChildren();
+  byId('slice-position').textContent = record ? (image.selectedIndex + 1) + ' / ' + records.length + ' 枚' : '';
+  sliceSlider.max = records?.length || 1;
+  sliceSlider.disabled = !record || records.length <= 1;
+  sliceSlider.value = record ? image.selectedIndex + 1 : 1;
+  if (!record) return;
+  void showSlice(record);
+  appendTag('ファイル', filePath(record.file));
+  appendTag('(0002,0010) Transfer Syntax UID', record.syntax);
+  for (const [tag, label] of fieldDefinitions) {
+    const value = record.values.get(tag);
+    if (!value) continue;
+    const hex = tag.toString(16).toUpperCase().padStart(8, '0');
+    appendTag('(' + hex.slice(0, 4) + ',' + hex.slice(4) + ') ' + label, value);
+  }
+}
+
+function selectSlice() {
+  const index = sliceSlider.valueAsNumber - 1;
+  if (sliceSlider.disabled || index === image.selectedIndex) return;
+  image.selectedIndex = index;
+  showImage();
+}
+
+function showSeries() {
+  const records = seriesList[series.selectedIndex];
+  if (!records) return;
+  image.replaceChildren(...records.map(record => new Option(
+    (record.values.get(0x00200013) || '—') + ' ｜ ' + filePath(record.file)
+  )));
+  const frameCount = records.reduce((sum, record) => sum + numberOfFrames(record), 0);
+  const compressed = records.some(record => record.encapsulated) ? ' ｜ 圧縮画素を含む' : '';
+  byId('series-info').textContent = records.length + ' ファイル ｜ ' + frameCount + ' フレーム' + compressed;
+  showImage();
+}
+
+async function loadFolder(files) {
+  if (!files.length) return;
+  const groups = new Map();
+  const seen = new Set();
+  const reasons = new Map();
+  const examples = [];
+  let loaded = 0;
+  folder.disabled = true;
+  renderRequest++;
+  byId('inspection').hidden = true;
+  byId('skipped').hidden = true;
+  byId('skipped').open = false;
+  progress.max = files.length;
+  progress.value = 0;
+  progress.hidden = false;
+  status.textContent = '確認中… 0 / ' + files.length;
+
+  try {
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index];
+      try {
+        const record = await readDicom(file);
+        const uid = record.values.get(0x00080018);
+        if (seen.has(uid)) throw new Error('重複した SOP Instance UID');
+        const key = record.values.get(0x0020000d) + '/' + record.values.get(0x0020000e);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(record);
+        seen.add(uid);
+        loaded++;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '読み込みに失敗しました';
+        reasons.set(reason, (reasons.get(reason) || 0) + 1);
+        if (examples.length < 20) examples.push(filePath(file) + ' — ' + reason);
+      }
+      if ((index + 1) % 20 === 0 || index + 1 === files.length) {
+        progress.value = index + 1;
+        status.textContent = '確認中… ' + (index + 1) + ' / ' + files.length;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+
+    const compareFiles = (a, b) => filePath(a.file).localeCompare(filePath(b.file), 'ja', { numeric: true });
+    seriesList = [...groups.values()];
+    for (const records of seriesList) {
+      records.sort((a, b) => instanceNumber(a) - instanceNumber(b) || compareFiles(a, b));
+    }
+    seriesList.sort((a, b) => b.length - a.length || compareFiles(a[0], b[0]));
+    series.replaceChildren(...seriesList.map(([record], index) => {
+      const number = record.values.get(0x00200011) || '—';
+      const name = record.values.get(0x0008103e) || 'シリーズ記述なし';
+      return new Option((index + 1) + '. Series ' + number + ' ｜ ' + name);
+    }));
+    const skippedCount = files.length - loaded;
+    status.textContent = '確認完了 ｜ ' + files.length + ' 件中 CT ' + loaded
+      + ' 件 ｜ ' + seriesList.length + ' シリーズ ｜ スキップ ' + skippedCount + ' 件';
+    if (skippedCount) {
+      byId('skip-summary').textContent = 'スキップ理由と該当ファイル例（最大20件）';
+      const counts = [...reasons].map(([reason, count]) => count + ' 件 ｜ ' + reason);
+      byId('skip-list').replaceChildren(...[...counts, ...examples].map(message => {
+        const item = document.createElement('li');
+        item.textContent = message;
+        return item;
+      }));
+      byId('skipped').hidden = false;
+    }
+    byId('inspection').hidden = !loaded;
+    showSeries();
+  } finally {
+    folder.disabled = false;
+    progress.hidden = true;
+  }
+}
+
+folder.addEventListener('change', () => {
+  const files = Array.from(folder.files);
+  folder.value = '';
+  loadFolder(files).catch(error => {
+    status.textContent = 'フォルダの処理を完了できませんでした。' + error.message;
+  });
+});
+series.addEventListener('change', showSeries);
+image.addEventListener('change', showImage);
+sliceSlider.addEventListener('input', selectSlice);
+</script>
+</body>
+</html>
