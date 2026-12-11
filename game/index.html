@@ -3,52 +3,64 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>8bit SHOOTING GAME - Phase 2</title>
+<title>8bit SHOOTING GAME - Final</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body {
     margin: 0; min-height: 100vh; display: grid; place-items: center;
-    background: #090d1c; color: #e8f4ff; font-family: "Courier New", monospace;
+    padding: 14px; background:
+      radial-gradient(ellipse at top, #18254a 0%, #090d1c 58%, #050713 100%);
+    color: #e8f4ff; font-family: "Courier New", monospace;
   }
-  .wrapper { width: min(96vw, 760px); text-align: center; padding: 18px 0; }
-  h1 { margin: 0 0 12px; color: #70f0ff; font-size: clamp(20px, 4vw, 30px); letter-spacing: 3px; }
+  .wrapper { width: min(96vw, 760px); text-align: center; }
+  h1 {
+    margin: 0 0 12px; color: #70f0ff;
+    font-size: clamp(20px, 4vw, 30px); letter-spacing: 3px;
+    text-shadow: 0 0 12px #28cfff88;
+  }
   .hud {
-    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-    padding: 10px 14px; margin: 0 auto 8px; max-width: 640px;
-    background: #151d38; border: 2px solid #43558a; color: #fff;
-    font-weight: bold; font-size: 14px;
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 8px; padding: 10px 14px; margin: 0 auto 8px;
+    max-width: 640px; background: #151d38; border: 2px solid #43558a;
+    color: #fff; font-weight: bold; font-size: 14px;
   }
+  .hud span { white-space: nowrap; }
   canvas {
     display: block; width: 100%; max-width: 640px; height: auto; margin: auto;
     background: #050817; border: 3px solid #70f0ff;
-    image-rendering: pixelated; box-shadow: 0 0 24px #1a8ba866;
+    image-rendering: pixelated; box-shadow: 0 0 26px #1a8ba866;
   }
   .help { color: #aebbd8; font-size: 13px; line-height: 1.8; margin: 10px 0; }
+  .actions { min-height: 46px; }
   button {
     border: 2px solid #70f0ff; background: #17264a; color: #fff;
     padding: 10px 24px; font: bold 16px "Courier New", monospace;
-    cursor: pointer; margin-top: 5px;
+    cursor: pointer; margin: 4px;
   }
   button:hover { background: #254477; }
   button:focus-visible { outline: 3px solid #ffe66d; outline-offset: 3px; }
+  .note { color: #7182aa; font-size: 11px; margin-top: 8px; }
 </style>
 </head>
 <body>
-<div class="wrapper">
+<main class="wrapper">
   <h1>8BIT SHOOTING GAME</h1>
-  <div class="hud">
+  <div class="hud" aria-live="polite">
     <span>SCORE: <span id="score">000000</span></span>
     <span>STAGE: <span id="stage">1 / 3</span></span>
-    <span>ENEMIES: <span id="remaining">0</span></span>
+    <span id="status">READY</span>
   </div>
-  <canvas id="game" width="640" height="720" aria-label="シューティングゲーム画面"></canvas>
+  <canvas id="game" width="640" height="720" aria-label="8bitシューティングゲーム画面"></canvas>
   <div class="help">
-    操作：← → キーで移動 ／ SPACE キーで弾を発射<br>
-    敵を撃破し、各ステージのボスを倒そう！
+    操作：← → キーで移動 ／ SPACE キーで1発発射<br>
+    敵を撃破してスコアを獲得し、各ステージのボスを倒そう！
   </div>
-  <button id="actionButton" type="button">GAME START</button>
-</div>
+  <div class="actions">
+    <button id="actionButton" type="button">GAME START</button>
+  </div>
+  <div class="note">OFFLINE PLAY · HTML / CSS / JavaScript · NO EXTERNAL ASSETS</div>
+</main>
 
 <script>
 (() => {
@@ -58,14 +70,14 @@
   const ctx = canvas.getContext("2d");
   const scoreElement = document.getElementById("score");
   const stageElement = document.getElementById("stage");
-  const remainingElement = document.getElementById("remaining");
+  const statusElement = document.getElementById("status");
   const actionButton = document.getElementById("actionButton");
 
   const WIDTH = canvas.width;
   const HEIGHT = canvas.height;
   const TOTAL_STAGES = 3;
-
   const keys = { left: false, right: false };
+
   let gameState = "title"; // title, playing, stageclear, gameover, victory
   let score = 0;
   let stage = 1;
@@ -74,15 +86,16 @@
   let enemies = [];
   let particles = [];
   let boss = null;
+  let stars = [];
   let lastTime = 0;
   let spawnTimer = 0;
   let shootCooldown = 0;
   let animationId = null;
   let transitionTimer = 0;
   let enemiesSpawned = 0;
-  let stars = [];
+  let screenFlash = 0;
+  let titleTime = 0;
 
-  // ステージごとの敵出現数と出現間隔
   const STAGE_SETTINGS = {
     1: { enemyCount: 10, spawnInterval: 1.05 },
     2: { enemyCount: 14, spawnInterval: 0.85 },
@@ -90,19 +103,25 @@
   };
 
   function createStars() {
-    stars = Array.from({ length: 80 }, () => ({
+    stars = Array.from({ length: 90 }, () => ({
       x: Math.random() * WIDTH, y: Math.random() * HEIGHT,
-      size: Math.random() < 0.75 ? 2 : 3, speed: 18 + Math.random() * 42
+      size: Math.random() < 0.8 ? 2 : 3, speed: 18 + Math.random() * 48
     }));
+  }
+
+  function updateHud() {
+    scoreElement.textContent = String(score).padStart(6, "0");
+    stageElement.textContent = `${stage} / ${TOTAL_STAGES}`;
+    statusElement.textContent =
+      gameState === "playing" ? (boss ? "BOSS BATTLE" : "PLAYING") :
+      gameState === "stageclear" ? "STAGE CLEAR" :
+      gameState === "gameover" ? "GAME OVER" :
+      gameState === "victory" ? "ALL CLEAR" : "READY";
   }
 
   function resetGame() {
     score = 0;
     stage = 1;
-    bullets = [];
-    enemies = [];
-    particles = [];
-    boss = null;
     player = {
       x: WIDTH / 2 - 18, y: HEIGHT - 76,
       width: 36, height: 34, speed: 310
@@ -114,42 +133,58 @@
   function startStage() {
     bullets = [];
     enemies = [];
-    boss = null;
     particles = [];
+    boss = null;
     enemiesSpawned = 0;
     spawnTimer = 0.7;
     shootCooldown = 0;
+    screenFlash = 0;
     gameState = "playing";
+    actionButton.textContent = "RETURN TO TITLE";
     updateHud();
   }
 
-  function updateHud() {
-    scoreElement.textContent = String(score).padStart(6, "0");
-    stageElement.textContent = `${stage} / ${TOTAL_STAGES}`;
-    remainingElement.textContent = boss
-      ? `BOSS ${boss.hp}/${boss.maxHp}`
-      : String(enemies.length + (STAGE_SETTINGS[stage].enemyCount - enemiesSpawned));
-  }
-
   function startGame() {
-    if (animationId !== null) cancelAnimationFrame(animationId);
+    stopLoop();
     resetGame();
-    actionButton.textContent = "RESTART";
     lastTime = performance.now();
     animationId = requestAnimationFrame(gameLoop);
   }
 
+  function stopLoop() {
+    if (animationId !== null) cancelAnimationFrame(animationId);
+    animationId = null;
+  }
+
+  function returnToTitle() {
+    stopLoop();
+    gameState = "title";
+    score = 0;
+    stage = 1;
+    player = null;
+    bullets = [];
+    enemies = [];
+    particles = [];
+    boss = null;
+    keys.left = false;
+    keys.right = false;
+    actionButton.textContent = "GAME START";
+    updateHud();
+    render();
+  }
+
   function gameOver() {
     gameState = "gameover";
-    actionButton.textContent = "PLAY AGAIN";
+    actionButton.textContent = "RETURN TO TITLE";
+    updateHud();
   }
 
   function spawnEnemy() {
     const size = 30;
-    const typeRoll = Math.random();
+    const roll = Math.random();
     let type = 0;
-    if (stage >= 2 && typeRoll < 0.38) type = 1;
-    if (stage >= 3 && typeRoll < 0.20) type = 2;
+    if (stage >= 2 && roll < 0.38) type = 1;
+    if (stage >= 3 && roll < 0.20) type = 2;
 
     const x = 12 + Math.random() * (WIDTH - size - 24);
     const speedBase = 70 + stage * 18;
@@ -166,21 +201,18 @@
   function spawnBoss() {
     const hp = 12 + stage * 8;
     boss = {
-      x: WIDTH / 2 - 58, y: 78,
-      width: 116, height: 76,
-      hp, maxHp: hp,
-      speed: 105 + stage * 25,
-      direction: 1,
-      phase: 0
+      x: WIDTH / 2 - 58, y: 78, width: 116, height: 76,
+      hp, maxHp: hp, speed: 105 + stage * 25,
+      direction: 1, phase: 0
     };
     updateHud();
   }
 
   function fireBullet() {
+    if (!player) return;
     bullets.push({
       x: player.x + player.width / 2 - 3,
-      y: player.y - 12,
-      width: 6, height: 15, speed: 480
+      y: player.y - 12, width: 6, height: 15, speed: 480
     });
   }
 
@@ -206,14 +238,31 @@
     bullets = [];
     enemies = [];
     boss = null;
-    transitionTimer = 2.2;
-    actionButton.textContent = stage === TOTAL_STAGES ? "RESULT" : "NEXT STAGE";
+    transitionTimer = 2.4;
+    actionButton.textContent = stage < TOTAL_STAGES ? "NEXT STAGE" : "VIEW RESULT";
+    updateHud();
+  }
+
+  function advanceStage() {
+    if (stage >= TOTAL_STAGES) {
+      gameState = "victory";
+      actionButton.textContent = "RETURN TO TITLE";
+      updateHud();
+      render();
+      return;
+    }
+    stage++;
+    startStage();
   }
 
   function update(dt) {
+    titleTime += dt;
     for (const star of stars) {
       star.y += star.speed * dt;
-      if (star.y > HEIGHT) { star.y = -4; star.x = Math.random() * WIDTH; }
+      if (star.y > HEIGHT) {
+        star.y = -4;
+        star.x = Math.random() * WIDTH;
+      }
     }
 
     for (const p of particles) {
@@ -222,6 +271,7 @@
       p.life -= dt;
     }
     particles = particles.filter(p => p.life > 0);
+    screenFlash = Math.max(0, screenFlash - dt);
 
     if (gameState === "stageclear") {
       transitionTimer -= dt;
@@ -254,10 +304,9 @@
         enemy.x += Math.sin(enemy.y * 0.025 + enemy.phase) * enemy.drift * dt;
         enemy.x = Math.max(4, Math.min(WIDTH - enemy.width - 4, enemy.x));
       }
-
-      // 敵が自機に接触するとゲームオーバー
       if (overlaps(player, enemy)) {
-        explode(player.x + player.width / 2, player.y + player.height / 2, "#70f0ff", 22);
+        explode(player.x + player.width / 2, player.y + player.height / 2, "#70f0ff", 24);
+        screenFlash = 0.18;
         gameOver();
         return;
       }
@@ -272,17 +321,17 @@
           bullet.hit = true;
           enemy.destroyed = true;
           score += enemy.type === 2 ? 250 : enemy.type === 1 ? 150 : 100;
-          const color = enemy.type === 2 ? "#c28bff" : enemy.type === 1 ? "#ffb347" : "#ff5b8a";
+          const color = enemy.type === 2 ? "#c28bff" :
+                        enemy.type === 1 ? "#ffb347" : "#ff5b8a";
           explode(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, color);
           break;
         }
       }
     }
-
     bullets = bullets.filter(b => !b.hit);
     enemies = enemies.filter(e => !e.destroyed && e.y < HEIGHT + 10);
 
-    // ボス登場条件：予定数の敵を出現させ、画面内の通常敵を全て撃破
+    // 出現予定数を出し切り、画面内の敵を全滅させるとボス登場
     if (!boss && enemiesSpawned >= settings.enemyCount && enemies.length === 0) {
       spawnBoss();
     }
@@ -297,7 +346,8 @@
       }
 
       if (overlaps(player, boss)) {
-        explode(player.x + player.width / 2, player.y + player.height / 2, "#70f0ff", 22);
+        explode(player.x + player.width / 2, player.y + player.height / 2, "#70f0ff", 24);
+        screenFlash = 0.18;
         gameOver();
         return;
       }
@@ -309,8 +359,7 @@
           explode(bullet.x, bullet.y, "#ffe66d", 3);
           if (boss.hp <= 0) {
             score += 1000 * stage;
-            explode(boss.x + boss.width / 2, boss.y + boss.height / 2, "#ffdf6e", 42);
-            boss = null;
+            explode(boss.x + boss.width / 2, boss.y + boss.height / 2, "#ffdf6e", 48);
             clearStage();
             break;
           }
@@ -329,8 +378,11 @@
       ctx.fillStyle = star.size === 2 ? "#65769e" : "#b8d9ff";
       ctx.fillRect(Math.floor(star.x), Math.floor(star.y), star.size, star.size);
     }
+    // 画面下部の床ラインと控えめな走査線
     ctx.fillStyle = "#101a35";
     ctx.fillRect(0, HEIGHT - 5, WIDTH, 5);
+    ctx.fillStyle = "rgba(100, 130, 190, 0.035)";
+    for (let y = 0; y < HEIGHT; y += 6) ctx.fillRect(0, y, WIDTH, 1);
   }
 
   function drawPlayer() {
@@ -345,8 +397,9 @@
     ctx.fillStyle = "#fff";
     ctx.fillRect(x + 16, y + 5, 4, 7);
     ctx.fillStyle = "#ffdf6e";
-    ctx.fillRect(x + 4, y + 30, 5, 4);
-    ctx.fillRect(x + 27, y + 30, 5, 4);
+    const flame = Math.floor(performance.now() / 90) % 2;
+    ctx.fillRect(x + 4, y + 30, 5, flame ? 5 : 3);
+    ctx.fillRect(x + 27, y + 30, 5, flame ? 3 : 5);
   }
 
   function drawEnemies() {
@@ -400,7 +453,6 @@
     ctx.fillRect(x + 33, y + 26, 7, 7);
     ctx.fillRect(x + 76, y + 26, 7, 7);
 
-    // ボスHPバー
     const barX = 150, barY = 24, barW = 340, barH = 12;
     ctx.fillStyle = "#341b35";
     ctx.fillRect(barX, barY, barW, barH);
@@ -412,16 +464,15 @@
     ctx.fillStyle = "#fff";
     ctx.font = "bold 13px Courier New";
     ctx.textAlign = "center";
-    ctx.fillText("BOSS", WIDTH / 2, 17);
+    ctx.fillText("BOSS HP", WIDTH / 2, 17);
   }
 
   function drawBullets() {
-    ctx.fillStyle = "#ffe66d";
     for (const bullet of bullets) {
+      ctx.fillStyle = "#ffe66d";
       ctx.fillRect(Math.round(bullet.x), Math.round(bullet.y), bullet.width, bullet.height);
       ctx.fillStyle = "#fff8c7";
       ctx.fillRect(Math.round(bullet.x + 2), Math.round(bullet.y + 2), 2, 7);
-      ctx.fillStyle = "#ffe66d";
     }
   }
 
@@ -435,18 +486,18 @@
   }
 
   function drawOverlay(title, lines) {
-    ctx.fillStyle = "rgba(3, 7, 20, 0.84)";
-    ctx.fillRect(55, 235, WIDTH - 110, 250);
+    ctx.fillStyle = "rgba(3, 7, 20, 0.88)";
+    ctx.fillRect(55, 225, WIDTH - 110, 270);
     ctx.strokeStyle = "#70f0ff";
     ctx.lineWidth = 3;
-    ctx.strokeRect(55, 235, WIDTH - 110, 250);
+    ctx.strokeRect(55, 225, WIDTH - 110, 270);
     ctx.textAlign = "center";
     ctx.fillStyle = "#70f0ff";
     ctx.font = "bold 34px Courier New";
-    ctx.fillText(title, WIDTH / 2, 305);
+    ctx.fillText(title, WIDTH / 2, 295);
     ctx.fillStyle = "#fff";
     ctx.font = "18px Courier New";
-    lines.forEach((line, i) => ctx.fillText(line, WIDTH / 2, 355 + i * 34));
+    lines.forEach((line, i) => ctx.fillText(line, WIDTH / 2, 345 + i * 34));
   }
 
   function render() {
@@ -458,38 +509,37 @@
     drawParticles();
 
     if (gameState === "title") {
+      const blink = Math.floor(titleTime * 2) % 2 === 0;
       drawOverlay("8BIT SHOOTER", [
-        "LEFT / RIGHT : MOVE", "SPACE : FIRE", "PRESS GAME START"
+        "3 STAGES  /  3 BOSSES",
+        "LEFT / RIGHT : MOVE",
+        "SPACE : FIRE",
+        blink ? "PRESS GAME START" : " "
       ]);
     } else if (gameState === "stageclear") {
-      drawOverlay(stage === TOTAL_STAGES ? "ALL CLEAR!" : "STAGE CLEAR!", [
+      drawOverlay(stage === TOTAL_STAGES ? "FINAL BOSS DOWN!" : "STAGE CLEAR!", [
         `STAGE ${stage} COMPLETE`,
-        stage === TOTAL_STAGES ? `FINAL SCORE : ${String(score).padStart(6, "0")}` : "NEXT STAGE STARTING..."
+        `SCORE : ${String(score).padStart(6, "0")}`,
+        stage === TOTAL_STAGES ? "PREPARING RESULT..." : "NEXT STAGE INCOMING..."
       ]);
     } else if (gameState === "gameover") {
       drawOverlay("GAME OVER", [
         `STAGE : ${stage} / ${TOTAL_STAGES}`,
         `SCORE : ${String(score).padStart(6, "0")}`,
-        "PRESS PLAY AGAIN"
+        "RETURN TO TITLE TO RETRY"
       ]);
     } else if (gameState === "victory") {
       drawOverlay("CONGRATULATIONS!", [
         "ALL 3 STAGES CLEARED",
         `FINAL SCORE : ${String(score).padStart(6, "0")}`,
-        "PRESS PLAY AGAIN"
+        "RETURN TO TITLE TO PLAY AGAIN"
       ]);
     }
-  }
 
-  function advanceStage() {
-    if (stage >= TOTAL_STAGES) {
-      gameState = "victory";
-      actionButton.textContent = "PLAY AGAIN";
-      return;
+    if (screenFlash > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${Math.min(0.35, screenFlash * 1.8)})`;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
     }
-    stage++;
-    startStage();
-    actionButton.textContent = "RESTART";
   }
 
   function gameLoop(timestamp) {
@@ -497,7 +547,7 @@
     lastTime = timestamp;
     update(dt);
     render();
-    if (["playing", "stageclear"].includes(gameState)) {
+    if (gameState === "playing" || gameState === "stageclear") {
       animationId = requestAnimationFrame(gameLoop);
     } else {
       animationId = null;
@@ -506,12 +556,19 @@
 
   document.addEventListener("keydown", (event) => {
     if (["ArrowLeft", "ArrowRight", "Space"].includes(event.code)) event.preventDefault();
+
     if (event.code === "ArrowLeft") keys.left = true;
     if (event.code === "ArrowRight") keys.right = true;
+
     if (event.code === "Space" && !event.repeat &&
         gameState === "playing" && shootCooldown <= 0) {
       fireBullet();
       shootCooldown = 0.18;
+    }
+
+    if (event.code === "Enter" && !event.repeat) {
+      if (gameState === "title") startGame();
+      else if (gameState === "gameover" || gameState === "victory") returnToTitle();
     }
   });
 
@@ -526,18 +583,23 @@
   });
 
   actionButton.addEventListener("click", () => {
-    if (gameState === "stageclear" && stage < TOTAL_STAGES) {
-      // 自動遷移を待たずに次ステージへ進める
-      if (animationId !== null) cancelAnimationFrame(animationId);
+    if (gameState === "title") {
+      startGame();
+    } else if (gameState === "stageclear" && stage < TOTAL_STAGES) {
+      stopLoop();
       advanceStage();
       lastTime = performance.now();
-      animationId = requestAnimationFrame(gameLoop);
+      if (gameState === "playing") animationId = requestAnimationFrame(gameLoop);
+    } else if (gameState === "stageclear" && stage === TOTAL_STAGES) {
+      stopLoop();
+      advanceStage();
     } else {
-      startGame();
+      returnToTitle();
     }
   });
 
   createStars();
+  updateHud();
   render();
 })();
 </script>
