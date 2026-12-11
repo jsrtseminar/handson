@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>CT DICOM ビューワー | フォルダ読み込み・画像表示</title>
+<title>CT DICOM ビューワー | MPR</title>
 <style>
 :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101821; color: #e5edf5; }
-body { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+body { margin: auto; padding: clamp(.5rem, 2vw, 1.5rem); }
 h1 { font-size: clamp(1.5rem, 4vw, 2.3rem); margin: 0 0 .5rem; }
 h2 { font-size: 1.2rem; margin: 0 0 1rem; }
 p { color: #bccbd9; }
@@ -22,24 +22,27 @@ th { width: 40%; font-weight: 500; }
 code, small { color: #b4c7d8; }
 li { overflow-wrap: anywhere; margin: .3rem 0; }
 summary { cursor: pointer; }
-.view-grid { display: grid; align-items: start; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); margin-top: 1.25rem; }
-.viewport { display: grid; place-items: center; min-height: 16rem; background: #05090e; border: 1px solid #354859; border-radius: .35rem; }
+.view-grid { display: grid; gap: .6rem; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); height: max(30rem, 78dvh); }
+.view-grid > div { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .4rem; min-width: 0; min-height: 0; padding: .6rem; border: 1px solid #354859; border-radius: .4rem; }
+.view-grid h2 { margin: 0; font-size: clamp(.85rem, 2vw, 1.15rem); }
+.tag-scroll { overflow: auto; }
+.viewport { display: grid; place-items: center; min-width: 0; min-height: 0; overflow: hidden; container-type: size; background: #05090e; border-radius: .25rem; }
 .slice-control { margin-top: .85rem; }
 .slice-control label { display: flex; justify-content: space-between; gap: .5rem; }
-.slice-control input { display: block; width: 100%; margin: .4rem 0 0; padding: 0; accent-color: #68dec1; }
-.window-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; border: 0; padding: 0; margin: 1rem 0; }
+.slice-control input { display: block; width: 100%; margin: .25rem 0 0; padding: 0; accent-color: #68dec1; }
+.window-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; border: 0; padding: 0; margin: .5rem 0; }
 .window-controls input { width: 7rem; }
 button { font: inherit; color: inherit; padding: .55rem; border: 1px solid #506579; border-radius: .35rem; background: #263a49; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 #window-error:empty { display: none; }
-canvas { display: block; max-width: 100%; max-height: 70vh; height: auto; }
+canvas { display: block; width: min(100cqw, calc(100cqh * var(--image-ratio, 1))); height: min(100cqh, calc(100cqw / var(--image-ratio, 1))); }
 canvas[hidden] { display: none; }
 </style>
 </head>
 <body>
 <header>
 <h1>CT DICOM ビューワー</h1>
-<p>ステップ2｜CT画像のWW/WL調整</p>
+<p>ステップ3｜Ax・Sag・CorのMPR</p>
 </header>
 <main>
 <section aria-labelledby="load-heading">
@@ -58,14 +61,7 @@ canvas[hidden] { display: none; }
 <label>DICOM ファイル<select id="image"></select></label>
 </div>
 <p id="series-info"></p>
-<div class="view-grid">
-<div>
-<h2>CT 原画像</h2>
-<div class="viewport"><canvas id="slice" aria-label="選択したCT画像" hidden></canvas></div>
-<div class="slice-control">
-<label for="slice-slider">スライス <span id="slice-position"></span></label>
-<input id="slice-slider" type="range" min="1" max="1" step="1" value="1" disabled>
-</div>
+<p id="mpr-status" role="status"></p>
 <fieldset id="window-controls" class="window-controls" aria-label="表示条件" disabled>
 <label>WW<input id="ww" type="number" min="1" step="any" aria-describedby="window-error"></label>
 <label>WL<input id="wl" type="number" step="any" aria-describedby="window-error"></label>
@@ -73,10 +69,30 @@ canvas[hidden] { display: none; }
 </fieldset>
 <p id="window-error" role="status"></p>
 <p id="image-status" role="status"></p>
+<div class="view-grid">
+<div>
+<h2>Ax · Axial（原画像）</h2>
+<div class="viewport"><canvas id="slice" aria-label="選択したCT画像" hidden></canvas></div>
+<div class="slice-control">
+<label for="slice-slider">スライス <span id="slice-position"></span></label>
+<input id="slice-slider" type="range" min="1" max="1" step="1" value="1" disabled>
+</div>
 </div>
 <div>
-<h2>DICOM タグ・撮影情報</h2>
-<table aria-label="選択ファイルのDICOMタグ"><tbody id="tags"></tbody></table>
+<h2>Sag · Sagittal</h2>
+<div class="viewport"><canvas id="sag" aria-label="矢状断" hidden></canvas></div>
+<div class="slice-control"><label for="sag-slider">左右位置 <span id="sag-position"></span></label>
+<input id="sag-slider" type="range" min="0" max="0" step="1" value="0" disabled></div>
+</div>
+<div>
+<h2>Cor · Coronal</h2>
+<div class="viewport"><canvas id="cor" aria-label="冠状断" hidden></canvas></div>
+<div class="slice-control"><label for="cor-slider">前後位置 <span id="cor-position"></span></label>
+<input id="cor-slider" type="range" min="0" max="0" step="1" value="0" disabled></div>
+</div>
+<div>
+<h2>撮影条件・再構成条件</h2>
+<div class="tag-scroll"><table aria-label="選択画像の撮影条件・再構成条件"><tbody id="tags"></tbody></table></div>
 </div>
 </div>
 </section>
@@ -97,10 +113,18 @@ const fieldDefinitions = [
   [0x00180060, '管電圧 (kV)'],
   [0x00180088, 'スライス間隔 (mm)'],
   [0x00181030, 'プロトコル名'],
+  [0x00181100, '再構成直径 (mm)'],
+  [0x00181110, '検出器–焦点間距離 (mm)'],
+  [0x00181111, '中心–焦点間距離 (mm)'],
+  [0x00181120, 'ガントリ傾斜角 (°)'],
   [0x00181150, '照射時間 (ms)'],
   [0x00181151, '管電流 (mA)'],
   [0x00181152, '管電流時間積 (mAs)'],
   [0x00181210, '再構成関数'],
+  [0x00189306, '単一コリメーション幅 (mm)', 'FD'],
+  [0x00189307, '総コリメーション幅 (mm)', 'FD'],
+  [0x00189310, '寝台移動量／回転 (mm)', 'FD'],
+  [0x00189311, 'ヘリカルピッチ', 'FD'],
   [0x00189345, 'CTDIvol (mGy)', 'FD'],
   [0x0020000d, 'Study Instance UID'],
   [0x0020000e, 'Series Instance UID'],
@@ -108,6 +132,7 @@ const fieldDefinitions = [
   [0x00200013, 'Instance Number'],
   [0x00200032, 'Image Position (Patient)'],
   [0x00200037, 'Image Orientation (Patient)'],
+  [0x00200052, 'Frame of Reference UID'],
   [0x00280002, 'Samples per Pixel', 'US'],
   [0x00280004, 'Photometric Interpretation'],
   [0x00280008, 'Number of Frames'],
@@ -124,6 +149,13 @@ const fieldDefinitions = [
   [0x00281053, 'Rescale Slope'],
   [0x00281056, 'VOI LUT Function']
 ];
+const acquisitionTags = new Set([
+  0x00180060, 0x00181030, 0x00181110, 0x00181111, 0x00181120, 0x00181150, 0x00181151,
+  0x00181152, 0x00189306, 0x00189307, 0x00189310, 0x00189311, 0x00189345
+]);
+const reconstructionTags = new Set([
+  0x00180050, 0x00180088, 0x00181100, 0x00181210, 0x00280010, 0x00280011, 0x00280030
+]);
 
 const fields = new Map(fieldDefinitions.map(([tag, , type]) => [tag, type || 'text']));
 const ctClasses = new Set(['1.2.840.10008.5.1.4.1.1.2', '1.2.840.10008.5.1.4.1.1.2.1', '1.2.840.10008.5.1.4.1.1.2.2']);
@@ -266,6 +298,9 @@ let seriesList = [];
 let renderRequest = 0;
 let currentSlice = null;
 let manualWindow = null;
+let volume = null;
+let volumeRequest = 0;
+const planeNames = ['sag', 'cor'];
 const windowControls = byId('window-controls');
 const wwInput = byId('ww');
 const wlInput = byId('wl');
@@ -320,21 +355,26 @@ async function readSlice(record) {
     initialWindow: { ww, wl, mode, source: useDicomWindow ? 'DICOM' : '既定値' } };
 }
 
+function samplePixel(slice, index) {
+  const { raw, allocated, little, scale, representation, slope, intercept } = slice;
+  const word = allocated === 16 ? raw.getUint16(index * 2, little) : raw.getUint8(index);
+  const bits = word % scale;
+  const sample = representation === 1 && bits >= scale / 2 ? bits - scale : bits;
+  return sample * slope + intercept;
+}
+
 function windowPixels(slice, { ww, wl, mode }) {
-  const { count, raw, allocated, little, scale, representation, slope, intercept, invert } = slice;
+  const { count, invert } = slice;
   const windowCenter = mode === 'LINEAR' ? wl - 0.5 : wl;
   const windowWidth = mode === 'LINEAR' ? ww - 1 : ww;
   const rgba = new Uint8ClampedArray(count * 4);
   for (let index = 0; index < count; index++) {
-    const word = allocated === 16 ? raw.getUint16(index * 2, little) : raw.getUint8(index);
-    const bits = word % scale;
-    const sample = representation === 1 && bits >= scale / 2 ? bits - scale : bits;
-    const value = sample * slope + intercept;
+    const value = slice.samples ? slice.samples[index] : samplePixel(slice, index);
     let gray;
     if (mode === 'SIGMOID') gray = 255 / (1 + Math.exp(-4 * (value - wl) / ww));
     else if (windowWidth === 0) gray = value > windowCenter ? 255 : 0;
     else gray = Math.max(0, Math.min(255, ((value - windowCenter) / windowWidth + 0.5) * 255));
-    const level = invert ? 255 - gray : gray;
+    const level = Number.isFinite(value) ? (invert ? 255 - gray : gray) : 0;
     const pixel = index * 4;
     rgba[pixel] = rgba[pixel + 1] = rgba[pixel + 2] = level;
     rgba[pixel + 3] = 255;
@@ -342,13 +382,18 @@ function windowPixels(slice, { ww, wl, mode }) {
   return rgba;
 }
 
-function drawSlice(slice, settings) {
-  const canvas = byId('slice');
+function drawCanvas(canvas, slice, settings) {
   if (canvas.width !== slice.cols) canvas.width = slice.cols;
   if (canvas.height !== slice.rows) canvas.height = slice.rows;
   const context = canvas.getContext('2d');
   context.putImageData(new ImageData(windowPixels(slice, settings), slice.cols, slice.rows), 0, 0);
+  canvas.style.setProperty('--image-ratio', slice.displayRatio || slice.cols / slice.rows);
   canvas.hidden = false;
+}
+
+function drawSlice(slice, settings) {
+  drawCanvas(byId('slice'), slice, settings);
+  drawMpr(settings);
   byId('image-status').textContent = slice.cols + ' × ' + slice.rows + ' px ｜ WW ' + settings.ww
     + ' / WL ' + settings.wl + '（' + settings.source + '）';
 }
@@ -398,7 +443,9 @@ async function showSlice(record) {
   canvas.hidden = true;
   feedback.textContent = '画像を読み込み中…';
   try {
-    const slice = await readSlice(record);
+    const slice = (volume?.stride === 1 && volume.byRecord.get(record)) || await readSlice(record);
+    const spacing = geometryValues(record, 0x00280030, 2);
+    if (spacing?.every(value => value > 0)) slice.displayRatio = slice.cols * spacing[1] / (slice.rows * spacing[0]);
     if (request !== renderRequest) return;
     const settings = manualWindow || slice.initialWindow;
     drawSlice(slice, settings);
@@ -408,6 +455,201 @@ async function showSlice(record) {
     windowControls.disabled = false;
   } catch (error) {
     if (request === renderRequest) feedback.textContent = error.message;
+  }
+}
+
+function geometryValues(record, tag, length) {
+  const parts = record.values.get(tag)?.split('\\');
+  if (!parts || parts.length !== length || parts.some(part => !part.trim())) return null;
+  const values = parts.map(Number);
+  return values.every(Number.isFinite) ? values : null;
+}
+
+function volumeGeometry(records) {
+  if (records.length < 2) throw new Error('MPRには2枚以上のAxial画像が必要です');
+  const first = records[0].values;
+  const uid = first.get(0x00200052);
+  const rows = Number(first.get(0x00280010));
+  const cols = Number(first.get(0x00280011));
+  const direction = geometryValues(records[0], 0x00200037, 6);
+  const spacing = geometryValues(records[0], 0x00280030, 2);
+  if (!uid || rows < 2 || cols < 2 || !spacing?.every(value => value > 0) || !direction) {
+    throw new Error('MPRに必要な位置・方向・画素間隔・座標系情報が不足しています');
+  }
+  const [ux, uy, uz, vx, vy, vz] = direction;
+  if (Math.abs(uz) > 0.0001 || Math.abs(vz) > 0.0001
+      || Math.abs(Math.hypot(ux, uy) - 1) > 0.0001 || Math.abs(Math.hypot(vx, vy) - 1) > 0.0001
+      || Math.abs(ux * vx + uy * vy) > 0.0001) {
+    throw new Error('MPRには患者座標の横断面と平行なシリーズが必要です');
+  }
+  const origins = new Map();
+  let byteCount = 0;
+  const photo = first.get(0x00280004);
+  for (const record of records) {
+    const origin = geometryValues(record, 0x00200032, 3);
+    const orientation = geometryValues(record, 0x00200037, 6);
+    const pixelSpacing = geometryValues(record, 0x00280030, 2);
+    if (record.encapsulated || record.values.get(0x00080016) !== '1.2.840.10008.5.1.4.1.1.2'
+        || numberOfFrames(record) !== 1) throw new Error('MPRの対象は非圧縮・単一フレームの従来型CTです');
+    if (!origin || record.values.get(0x00200052) !== uid || record.values.get(0x00280004) !== photo
+        || Number(record.values.get(0x00280010)) !== rows || Number(record.values.get(0x00280011)) !== cols
+        || !orientation?.every((value, i) => Math.abs(value - direction[i]) <= 0.0001)
+        || !pixelSpacing?.every((value, i) => Math.abs(value - spacing[i]) <= 0.0001)) {
+      throw new Error('シリーズ内で画素寸法・方向・座標系が一致しません');
+    }
+    byteCount += record.pixelData.length;
+    origins.set(record, origin);
+  }
+  const budget = 256 * 1024 ** 2;
+  let stride = 1;
+  while (Math.max(2, Math.ceil(rows / stride)) * Math.max(2, Math.ceil(cols / stride))
+      * byteCount / (rows * cols) > budget && stride < Math.max(rows, cols)) stride *= 2;
+  const mprRows = Math.max(2, Math.ceil(rows / stride));
+  const mprCols = Math.max(2, Math.ceil(cols / stride));
+  const ordered = [...records].sort((a, b) => origins.get(a)[2] - origins.get(b)[2]);
+  const z = ordered.map(record => origins.get(record)[2]);
+  const intervals = z.slice(1).map((value, i) => value - z[i]).sort((a, b) => a - b);
+  if (intervals[0] < 0.0001) throw new Error('同じ位置の画像が含まれています');
+  const median = intervals[Math.floor((intervals.length - 1) / 2)];
+  if (intervals.at(-1) > 3 * median) throw new Error('スライス間に大きな欠落があります');
+  const [dy, dx] = spacing;
+  const corners = [[0, 0], [cols - 1, 0], [0, rows - 1], [cols - 1, rows - 1]];
+  const xs = [], ys = [];
+  for (const [x, y] of origins.values()) {
+    for (const [col, row] of corners) {
+      xs.push(x + ux * col * dx + vx * row * dy);
+      ys.push(y + uy * col * dx + vy * row * dy);
+    }
+  }
+  const low = [Math.min(...xs), Math.min(...ys), z[0]];
+  const high = [Math.max(...xs), Math.max(...ys), z.at(-1)];
+  const mprSpacing = [dy * (rows - 1) / (mprRows - 1), dx * (cols - 1) / (mprCols - 1)];
+  const pitch = Math.min(...mprSpacing, median);
+  const counts = high.map((value, axis) => Math.min(1024, Math.max(2, Math.round((value - low[axis]) / pitch) + 1)));
+  return { ordered, origins, direction, spacing: mprSpacing, z, low, high, counts, stride, mprRows, mprCols,
+    byRecord: new Map(), sections: new Map(), invert: photo === 'MONOCHROME1' };
+}
+
+function compactSlice(slice, stack) {
+  if (stack.stride === 1) return slice;
+  const { mprRows: rows, mprCols: cols } = stack;
+  const count = rows * cols;
+  const bytesPerPixel = slice.allocated / 8;
+  const source = new Uint8Array(slice.raw.buffer, slice.raw.byteOffset, slice.raw.byteLength);
+  const pixels = new Uint8Array(count * bytesPerPixel);
+  for (let row = 0; row < rows; row++) {
+    const sourceRow = Math.round(row * (slice.rows - 1) / (rows - 1));
+    for (let col = 0; col < cols; col++) {
+      const sourceCol = Math.round(col * (slice.cols - 1) / (cols - 1));
+      const input = (sourceRow * slice.cols + sourceCol) * bytesPerPixel;
+      const output = (row * cols + col) * bytesPerPixel;
+      for (let byte = 0; byte < bytesPerPixel; byte++) pixels[output + byte] = source[input + byte];
+    }
+  }
+  return { ...slice, rows, cols, count, raw: new DataView(pixels.buffer) };
+}
+
+function axisValue(stack, axis, index) {
+  return stack.low[axis] + (stack.high[axis] - stack.low[axis]) * index / (stack.counts[axis] - 1);
+}
+
+function planeSample(stack, slice, origin, x, y) {
+  const [ux, uy, , vx, vy] = stack.direction;
+  const [dy, dx] = stack.spacing;
+  const rx = x - origin[0], ry = y - origin[1];
+  const col = (rx * ux + ry * uy) / dx, row = (rx * vx + ry * vy) / dy;
+  if (col < -0.001 || row < -0.001 || col > slice.cols - 0.999 || row > slice.rows - 0.999) return NaN;
+  const c = Math.max(0, Math.min(slice.cols - 1, col));
+  const r = Math.max(0, Math.min(slice.rows - 1, row));
+  const c0 = Math.floor(c), r0 = Math.floor(r);
+  const c1 = Math.min(c0 + 1, slice.cols - 1), r1 = Math.min(r0 + 1, slice.rows - 1);
+  const a = samplePixel(slice, r0 * slice.cols + c0);
+  const b = samplePixel(slice, r0 * slice.cols + c1);
+  const d = samplePixel(slice, r1 * slice.cols + c0);
+  const e = samplePixel(slice, r1 * slice.cols + c1);
+  return (a + (b - a) * (c - c0)) * (1 - (r - r0))
+    + (d + (e - d) * (c - c0)) * (r - r0);
+}
+
+function reconstruct(stack, fixedAxis, position) {
+  const varyingAxis = 1 - fixedAxis;
+  const cols = stack.counts[varyingAxis], rows = stack.counts[2];
+  const fixed = axisValue(stack, fixedAxis, position);
+  const samples = new Float32Array(rows * cols);
+  let lower = stack.z.length - 2;
+  for (let row = 0; row < rows; row++) {
+    const z = axisValue(stack, 2, rows - 1 - row);
+    while (lower > 0 && z < stack.z[lower]) lower--;
+    const weight = Math.max(0, Math.min(1, (z - stack.z[lower]) / (stack.z[lower + 1] - stack.z[lower])));
+    const first = stack.ordered[lower], next = stack.ordered[lower + 1];
+    const a = stack.byRecord.get(first), b = stack.byRecord.get(next);
+    const aOrigin = stack.origins.get(first), bOrigin = stack.origins.get(next);
+    for (let col = 0; col < cols; col++) {
+      const along = axisValue(stack, varyingAxis, fixedAxis === 0 ? cols - 1 - col : col);
+      const x = fixedAxis === 0 ? fixed : along, y = fixedAxis === 0 ? along : fixed;
+      const lowerValue = weight < 1 ? planeSample(stack, a, aOrigin, x, y) : 0;
+      const upperValue = weight > 0 ? planeSample(stack, b, bOrigin, x, y) : 0;
+      samples[row * cols + col] = (1 - weight) * lowerValue + weight * upperValue;
+    }
+  }
+  return { rows, cols, count: samples.length, samples, invert: stack.invert };
+}
+
+function drawMpr(settings) {
+  if (!volume) return;
+  for (const [axis, name] of planeNames.entries()) {
+    const position = byId(name + '-slider').valueAsNumber;
+    let cached = volume.sections.get(name);
+    if (cached?.position !== position) {
+      cached = { position, slice: reconstruct(volume, axis, position) };
+      volume.sections.set(name, cached);
+    }
+    const canvas = byId(name);
+    const horizontal = volume.high[1 - axis] - volume.low[1 - axis];
+    const vertical = volume.high[2] - volume.low[2];
+    cached.slice.displayRatio = horizontal / vertical;
+    drawCanvas(canvas, cached.slice, settings);
+    byId(name + '-position').textContent = (position + 1) + ' / ' + volume.counts[axis];
+  }
+}
+
+function clearVolume() {
+  volume = null;
+  for (const name of planeNames) {
+    byId(name).hidden = true;
+    byId(name + '-slider').disabled = true;
+    byId(name + '-position').textContent = '';
+  }
+  return ++volumeRequest;
+}
+
+async function loadVolume(stack, request) {
+  const feedback = byId('mpr-status');
+  try {
+    for (const [index, record] of stack.ordered.entries()) {
+      if (request !== volumeRequest) return;
+      stack.byRecord.set(record, compactSlice(await readSlice(record), stack));
+      if (request !== volumeRequest) return;
+      if (index % 16 === 0) {
+        feedback.textContent = 'MPRを準備中… ' + (index + 1) + ' / ' + stack.ordered.length + ' 枚';
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    if (request !== volumeRequest) return;
+    volume = stack;
+    for (const [axis, name] of planeNames.entries()) {
+      const slider = byId(name + '-slider');
+      slider.max = volume.counts[axis] - 1;
+      slider.value = Math.round((volume.counts[axis] - 1) / 2);
+      slider.disabled = false;
+    }
+    const reduced = volume.stride === 1 ? '' : ' ｜ MPR用行列 ' + volume.mprCols + ' × ' + volume.mprRows;
+    feedback.textContent = 'MPR表示中 ｜ 上が頭側' + reduced;
+    if (currentSlice) drawMpr(manualWindow || currentSlice.initialWindow);
+  } catch (error) {
+    if (request !== volumeRequest) return;
+    clearVolume();
+    feedback.textContent = 'MPRを表示できません。' + error.message;
   }
 }
 
@@ -433,6 +675,20 @@ function appendTag(label, value) {
   row.insertCell().textContent = value;
 }
 
+function showConditions(record) {
+  const groups = [['撮影条件', acquisitionTags], ['再構成条件', reconstructionTags]];
+  for (const [title, tags] of groups) {
+    const heading = document.createElement('th');
+    heading.colSpan = 2;
+    heading.scope = 'colgroup';
+    heading.textContent = title;
+    byId('tags').insertRow().append(heading);
+    const fields = fieldDefinitions.filter(([tag]) => tags.has(tag) && record.values.has(tag));
+    for (const [tag, label] of fields) appendTag(label, record.values.get(tag));
+    if (!fields.length) appendTag('記録', '—');
+  }
+}
+
 function showImage() {
   const records = seriesList[series.selectedIndex];
   const record = records?.[image.selectedIndex];
@@ -443,14 +699,7 @@ function showImage() {
   sliceSlider.value = record ? image.selectedIndex + 1 : 1;
   if (!record) return;
   void showSlice(record);
-  appendTag('ファイル', filePath(record.file));
-  appendTag('(0002,0010) Transfer Syntax UID', record.syntax);
-  for (const [tag, label] of fieldDefinitions) {
-    const value = record.values.get(tag);
-    if (!value) continue;
-    const hex = tag.toString(16).toUpperCase().padStart(8, '0');
-    appendTag('(' + hex.slice(0, 4) + ',' + hex.slice(4) + ') ' + label, value);
-  }
+  showConditions(record);
 }
 
 function selectSlice() {
@@ -462,8 +711,17 @@ function selectSlice() {
 
 function showSeries() {
   manualWindow = null;
+  const request = clearVolume();
   const records = seriesList[series.selectedIndex];
   if (!records) return;
+  try {
+    const geometry = volumeGeometry(records);
+    records.sort((a, b) => geometry.origins.get(a)[2] - geometry.origins.get(b)[2]);
+    byId('mpr-status').textContent = 'MPRを準備中…';
+    void loadVolume(geometry, request);
+  } catch (error) {
+    byId('mpr-status').textContent = 'MPRを表示できません。' + error.message;
+  }
   image.replaceChildren(...records.map(record => new Option(
     (record.values.get(0x00200013) || '—') + ' ｜ ' + filePath(record.file)
   )));
@@ -482,6 +740,7 @@ async function loadFolder(files) {
   let loaded = 0;
   folder.disabled = true;
   renderRequest++;
+  clearVolume();
   manualWindow = null;
   currentSlice = null;
   windowControls.disabled = true;
@@ -559,6 +818,11 @@ folder.addEventListener('change', () => {
 series.addEventListener('change', showSeries);
 image.addEventListener('change', showImage);
 sliceSlider.addEventListener('input', selectSlice);
+for (const name of planeNames) {
+  byId(name + '-slider').addEventListener('input', () => {
+    if (currentSlice) drawMpr(manualWindow || currentSlice.initialWindow);
+  });
+}
 for (const input of [wwInput, wlInput]) {
   input.addEventListener('input', changeWindow);
   input.addEventListener('change', commitWindow);
