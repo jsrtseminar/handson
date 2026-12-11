@@ -27,6 +27,11 @@ summary { cursor: pointer; }
 .slice-control { margin-top: .85rem; }
 .slice-control label { display: flex; justify-content: space-between; gap: .5rem; }
 .slice-control input { display: block; width: 100%; margin: .4rem 0 0; padding: 0; accent-color: #68dec1; }
+.window-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; border: 0; padding: 0; margin: 1rem 0; }
+.window-controls input { width: 7rem; }
+button { font: inherit; color: inherit; padding: .55rem; border: 1px solid #506579; border-radius: .35rem; background: #263a49; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#window-error:empty { display: none; }
 canvas { display: block; max-width: 100%; max-height: 70vh; height: auto; }
 canvas[hidden] { display: none; }
 </style>
@@ -34,7 +39,7 @@ canvas[hidden] { display: none; }
 <body>
 <header>
 <h1>CT DICOM ビューワー</h1>
-<p>ステップ1｜フォルダ読み込み・画像表示</p>
+<p>ステップ2｜CT画像のWW/WL調整</p>
 </header>
 <main>
 <section aria-labelledby="load-heading">
@@ -61,6 +66,12 @@ canvas[hidden] { display: none; }
 <label for="slice-slider">スライス <span id="slice-position"></span></label>
 <input id="slice-slider" type="range" min="1" max="1" step="1" value="1" disabled>
 </div>
+<fieldset id="window-controls" class="window-controls" aria-label="表示条件" disabled>
+<label>WW<input id="ww" type="number" min="1" step="any" aria-describedby="window-error"></label>
+<label>WL<input id="wl" type="number" step="any" aria-describedby="window-error"></label>
+<button id="reset-window" type="button">初期値に戻す</button>
+</fieldset>
+<p id="window-error" role="status"></p>
 <p id="image-status" role="status"></p>
 </div>
 <div>
@@ -253,6 +264,12 @@ const status = byId('status');
 const progress = byId('progress');
 let seriesList = [];
 let renderRequest = 0;
+let currentSlice = null;
+let manualWindow = null;
+const windowControls = byId('window-controls');
+const wwInput = byId('ww');
+const wlInput = byId('wl');
+const windowError = byId('window-error');
 
 function firstNumber(value) {
   const first = value?.split('\\')[0]?.trim();
@@ -294,14 +311,20 @@ async function readSlice(record) {
   const wl = useDicomWindow ? center : 40;
   const ww = useDicomWindow ? width : 400;
   const mode = useDicomWindow ? voi : 'LINEAR';
-  const windowCenter = mode === 'LINEAR' ? wl - 0.5 : wl;
-  const windowWidth = mode === 'LINEAR' ? ww - 1 : ww;
   const offset = record.pixelData.offset;
   const raw = new DataView(await record.file.slice(offset, offset + bytes).arrayBuffer());
   const little = record.syntax !== bigEndianUID;
   const scale = 2 ** stored;
-  const rgba = new Uint8ClampedArray(count * 4);
   const invert = photo === 'MONOCHROME1';
+  return { rows, cols, count, raw, allocated, little, scale, representation, slope, intercept, invert,
+    initialWindow: { ww, wl, mode, source: useDicomWindow ? 'DICOM' : '既定値' } };
+}
+
+function windowPixels(slice, { ww, wl, mode }) {
+  const { count, raw, allocated, little, scale, representation, slope, intercept, invert } = slice;
+  const windowCenter = mode === 'LINEAR' ? wl - 0.5 : wl;
+  const windowWidth = mode === 'LINEAR' ? ww - 1 : ww;
+  const rgba = new Uint8ClampedArray(count * 4);
   for (let index = 0; index < count; index++) {
     const word = allocated === 16 ? raw.getUint16(index * 2, little) : raw.getUint8(index);
     const bits = word % scale;
@@ -316,25 +339,73 @@ async function readSlice(record) {
     rgba[pixel] = rgba[pixel + 1] = rgba[pixel + 2] = level;
     rgba[pixel + 3] = 255;
   }
-  return { rows, cols, rgba, ww, wl, useDicomWindow };
+  return rgba;
+}
+
+function drawSlice(slice, settings) {
+  const canvas = byId('slice');
+  if (canvas.width !== slice.cols) canvas.width = slice.cols;
+  if (canvas.height !== slice.rows) canvas.height = slice.rows;
+  const context = canvas.getContext('2d');
+  context.putImageData(new ImageData(windowPixels(slice, settings), slice.cols, slice.rows), 0, 0);
+  canvas.hidden = false;
+  byId('image-status').textContent = slice.cols + ' × ' + slice.rows + ' px ｜ WW ' + settings.ww
+    + ' / WL ' + settings.wl + '（' + settings.source + '）';
+}
+
+function resetWindow() {
+  manualWindow = null;
+  if (!currentSlice) return;
+  const settings = currentSlice.initialWindow;
+  wwInput.value = settings.ww;
+  wlInput.value = settings.wl;
+  windowError.textContent = '';
+  drawSlice(currentSlice, settings);
+}
+
+function changeWindow(event) {
+  if (!currentSlice) return;
+  const ww = wwInput.valueAsNumber;
+  const wl = wlInput.valueAsNumber;
+  if (!Number.isFinite(ww) || ww < 1 || !Number.isFinite(wl)) {
+    windowError.textContent = 'WWは1以上、WLは数値で入力してください。';
+    return;
+  }
+  windowError.textContent = '';
+  const active = manualWindow || currentSlice.initialWindow;
+  if (event.type === 'change' && active.ww === ww && active.wl === wl) return;
+  const settings = { ww, wl, mode: 'LINEAR', source: '手動' };
+  drawSlice(currentSlice, settings);
+  manualWindow = settings;
+}
+
+function commitWindow(event) {
+  changeWindow(event);
+  if (!currentSlice || !windowError.textContent) return;
+  const settings = manualWindow || currentSlice.initialWindow;
+  wwInput.value = settings.ww;
+  wlInput.value = settings.wl;
+  windowError.textContent = '';
 }
 
 async function showSlice(record) {
   const request = ++renderRequest;
   const canvas = byId('slice');
   const feedback = byId('image-status');
+  currentSlice = null;
+  windowControls.disabled = true;
+  windowError.textContent = '';
   canvas.hidden = true;
   feedback.textContent = '画像を読み込み中…';
   try {
     const slice = await readSlice(record);
     if (request !== renderRequest) return;
-    canvas.width = slice.cols;
-    canvas.height = slice.rows;
-    const context = canvas.getContext('2d');
-    context.putImageData(new ImageData(slice.rgba, slice.cols, slice.rows), 0, 0);
-    canvas.hidden = false;
-    feedback.textContent = slice.cols + ' × ' + slice.rows + ' px ｜ WW ' + slice.ww
-      + ' / WL ' + slice.wl + (slice.useDicomWindow ? '（DICOM）' : '（初期値）');
+    const settings = manualWindow || slice.initialWindow;
+    drawSlice(slice, settings);
+    currentSlice = slice;
+    wwInput.value = settings.ww;
+    wlInput.value = settings.wl;
+    windowControls.disabled = false;
   } catch (error) {
     if (request === renderRequest) feedback.textContent = error.message;
   }
@@ -390,6 +461,7 @@ function selectSlice() {
 }
 
 function showSeries() {
+  manualWindow = null;
   const records = seriesList[series.selectedIndex];
   if (!records) return;
   image.replaceChildren(...records.map(record => new Option(
@@ -410,6 +482,9 @@ async function loadFolder(files) {
   let loaded = 0;
   folder.disabled = true;
   renderRequest++;
+  manualWindow = null;
+  currentSlice = null;
+  windowControls.disabled = true;
   byId('inspection').hidden = true;
   byId('skipped').hidden = true;
   byId('skipped').open = false;
@@ -484,6 +559,11 @@ folder.addEventListener('change', () => {
 series.addEventListener('change', showSeries);
 image.addEventListener('change', showImage);
 sliceSlider.addEventListener('input', selectSlice);
+for (const input of [wwInput, wlInput]) {
+  input.addEventListener('input', changeWindow);
+  input.addEventListener('change', commitWindow);
+}
+byId('reset-window').addEventListener('click', resetWindow);
 </script>
 </body>
 </html>
