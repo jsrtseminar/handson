@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>DECT マルチシリーズ ROI ビューワー</title>
+<style>
+:root { color-scheme: dark; font: 15px system-ui,sans-serif; background: #101821; color: #e5edf5; }
+body { margin: 0; padding: .8rem; }
+h1 { margin: 0 0 .65rem; font-size: clamp(1.15rem,3vw,1.65rem); }
+h2 { margin: 0; font-size: 1rem; }
+p { margin: .35rem 0; }
+.toolbar { display: flex; gap: .6rem 1rem; flex-wrap: wrap; align-items: end; margin-bottom: .5rem; }
+label { display: grid; gap: .2rem; min-width: 0; }
+input,select,button { font: inherit; color: inherit; background: #182735; border: 1px solid #53697c; border-radius: .3rem; padding: .32rem; min-width: 0; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .65; }
+input[type=range] { padding: 0; accent-color: #64dfbd; width: 100%; margin: 0; }
+.slice-control { flex: 1 1 12rem; }
+#radius { width: 5.5rem; }
+#status,#roi-status,.pane-status { color: #bed0df; }
+.grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(2,minmax(0,1fr)); gap: .55rem; height: max(30rem, calc(100dvh - 10rem)); }
+.pane { min-width: 0; min-height: 0; padding: .55rem; border: 1px solid #344a5d; border-radius: .45rem; background: #172430; display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; gap: .3rem; }
+.pane input[type=file] { box-sizing: border-box; width: 100%; }
+.viewport { background: #05090e; border-radius: .25rem; overflow: hidden; display: grid; place-items: center; container-type: size; }
+canvas { grid-area: 1 / 1; width: min(100cqw,calc(100cqh * var(--ratio,1))); height: min(100cqh,calc(100cqw / var(--ratio,1))); }
+canvas[data-overlay] { cursor: crosshair; touch-action: manipulation; }
+[hidden] { display: none !important; }
+.pane-status { font-size: .84rem; min-height: 1.2em; overflow-wrap: anywhere; }
+.result { grid-template-rows: auto minmax(0,1fr); }
+.result-scroll { overflow: auto; min-height: 0; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th,td { padding: .35rem .5rem; border-bottom: 1px solid #344a5d; text-align: right; white-space: nowrap; }
+th:first-child,td:first-child { text-align: left; }
+td:last-child { white-space: normal; min-width: 5rem; }
+progress { width: min(19rem,100%); accent-color: #64dfbd; }
+</style>
+</head>
+<body>
+<h1>DECT マルチシリーズ ROI ビューワー</h1>
+<div class="toolbar">
+<label class="slice-control"><span id="slice-label">基準断面</span><input id="slice-index" type="range" min="0" max="0" value="0" disabled></label>
+<label>ROI半径 (mm)<input id="radius" type="number" min="0.1" max="500" step="any" value="5" aria-describedby="roi-status"></label>
+<button type="button" id="clear" disabled>ROIを消去</button>
+</div>
+<p id="status" role="status">各欄で1シリーズ分のフォルダを選択してください。高kVが基準断面です。</p>
+<progress id="progress" aria-label="読み込み進捗" hidden></progress>
+<div class="grid">
+<section class="pane" id="high"><h2>高kV（基準）</h2><input type="file" webkitdirectory multiple aria-label="高kVシリーズのフォルダ"><div class="viewport"><canvas hidden></canvas><canvas data-overlay aria-label="高kV画像でROIを配置" hidden></canvas></div><div class="pane-status"></div></section>
+<section class="pane" id="low"><h2>低kV</h2><input type="file" webkitdirectory multiple aria-label="低kVシリーズのフォルダ"><div class="viewport"><canvas hidden></canvas><canvas data-overlay aria-label="低kV画像でROIを配置" hidden></canvas></div><div class="pane-status"></div></section>
+<section class="pane" id="derived"><h2>解析画像</h2><input type="file" webkitdirectory multiple aria-label="解析画像シリーズのフォルダ"><div class="viewport"><canvas hidden></canvas><canvas data-overlay aria-label="解析画像でROIを配置" hidden></canvas></div><div class="pane-status"></div></section>
+<section class="pane result"><h2>ROI測定結果</h2><div class="result-scroll">
+<p id="roi-status" role="status">画像をクリックして円形ROIを配置します。</p>
+<table aria-label="ROI測定結果"><thead><tr><th scope="col">系列</th><th scope="col">画素数</th><th scope="col">平均</th><th scope="col">SD</th><th scope="col">最小</th><th scope="col">最大</th><th scope="col">単位・備考</th></tr></thead><tbody id="results"></tbody></table>
+</div></section>
+</div>
+<script>
+'use strict';
+const fieldDefinitions = [
+  [0x00080005], [0x00080008], [0x00080016], [0x00080018], [0x00080060], [0x0008103e], [0x00180060],
+  [0x0020000d], [0x0020000e], [0x00200011], [0x00200013], [0x00200032], [0x00200037], [0x00200052],
+  [0x00280002, '', 'US'], [0x00280004], [0x00280008], [0x00280010, '', 'US'], [0x00280011, '', 'US'],
+  [0x00280030], [0x00280100, '', 'US'], [0x00280101, '', 'US'], [0x00280102, '', 'US'],
+  [0x00280103, '', 'US'], [0x00280120, '', 'US'], [0x00280121, '', 'US'],
+  [0x00281050], [0x00281051], [0x00281052], [0x00281053], [0x00281054], [0x00281056]
+];
+
+const fields = new Map(fieldDefinitions.map(([tag, , type]) => [tag, type || 'text']));
+const ctClasses = new Set(['1.2.840.10008.5.1.4.1.1.2', '1.2.840.10008.5.1.4.1.1.2.1', '1.2.840.10008.5.1.4.1.1.2.2']);
+const implicitUID = '1.2.840.10008.1.2';
+const explicitUID = implicitUID + '.1';
+const bigEndianUID = implicitUID + '.2';
+const longVRs = new Set('OB OD OF OL OV OW SQ SV UC UN UR UT UV'.split(' '));
+const ascii = new TextDecoder('windows-1252');
+const pageSize = 64 * 1024;
+const pixelTag = 0x7fe00010;
+
+class FileReaderCache {
+  constructor(file) {
+    this.file = file;
+    this.start = -1;
+    this.page = new DataView(new ArrayBuffer(0));
+  }
+
+  async view(offset, length) {
+    if (offset < 0 || offset + length > this.file.size) {
+      throw new Error('ファイルが途中で切れています');
+    }
+    if (offset < this.start || offset + length > this.start + this.page.byteLength) {
+      const buffer = await this.file.slice(offset, offset + Math.max(pageSize, length)).arrayBuffer();
+      this.start = offset;
+      this.page = new DataView(buffer);
+    }
+    return new DataView(this.page.buffer, offset - this.start, length);
+  }
+}
+
+function bytesToText(view, decoder = ascii) {
+  return decoder.decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength)).replace(/[\0 ]+$/gu, '');
+}
+
+async function readElement(reader, offset, explicit, little) {
+  const header = await reader.view(offset, 8);
+  const group = header.getUint16(0, little);
+  const tag = group * 65536 + header.getUint16(2, little);
+  let start = offset + 8;
+  let length;
+  if (!explicit || group === 0xfffe) {
+    length = header.getUint32(4, little);
+  } else {
+    const vr = String.fromCharCode(header.getUint8(4), header.getUint8(5));
+    if (!/^[A-Z]{2}$/u.test(vr)) throw new Error('DICOM タグの形式が不正です');
+    if (longVRs.has(vr)) {
+      length = (await reader.view(offset + 8, 4)).getUint32(0, little);
+      start += 4;
+    } else {
+      length = header.getUint16(6, little);
+    }
+  }
+  const end = length === 0xffffffff ? null : start + length;
+  if (end !== null && end > reader.file.size) throw new Error('タグの値が途中で切れています');
+  return { tag, start, end, length };
+}
+
+function textDecoderFor(characterSet) {
+  const names = {
+    'ISO_IR 192': 'utf-8', 'ISO_IR 100': 'iso-8859-1',
+    'ISO_IR 13': 'shift_jis', 'GB18030': 'gb18030', 'GBK': 'gbk'
+  };
+  if (characterSet.includes('ISO 2022 IR 87')) return new TextDecoder('iso-2022-jp');
+  return Object.hasOwn(names, characterSet) ? new TextDecoder(names[characterSet]) : ascii;
+}
+
+async function readDicom(file) {
+  const reader = new FileReaderCache(file);
+  if (file.size < 132 || bytesToText(await reader.view(128, 4)) !== 'DICM') {
+    throw new Error('DICM 識別子のある DICOM ファイルではありません');
+  }
+
+  let offset = 132;
+  let syntax = '';
+  while (offset + 8 <= file.size && (await reader.view(offset, 2)).getUint16(0, true) === 2) {
+    const element = await readElement(reader, offset, true, true);
+    if (element.end === null) throw new Error('ファイルメタ情報が不正です');
+    if (element.tag === 0x00020010 && element.length <= 66) {
+      syntax = bytesToText(await reader.view(element.start, element.length));
+    }
+    offset = element.end;
+  }
+
+  const encapsulated = /^1\.2\.840\.10008\.1\.2\.(4\.\d+|5|8\.1)$/u.test(syntax);
+  if (![implicitUID, explicitUID, bigEndianUID].includes(syntax) && !encapsulated) {
+    throw new Error('未対応または未記録の Transfer Syntax UID');
+  }
+  const explicit = syntax !== implicitUID;
+  const little = syntax !== bigEndianUID;
+  const values = new Map();
+  const delimiters = [];
+  let decoder = ascii;
+  let pixelData = null;
+  let realWorld = null;
+  let modalityLut = false;
+
+  while (offset + 8 <= file.size) {
+    const element = await readElement(reader, offset, explicit, little);
+    const { tag, start, end, length } = element;
+    if (!delimiters.length && tag === 0x00409096) realWorld = element;
+    if (!delimiters.length && tag === 0x00283000) modalityLut = true;
+    if (tag === 0xfffee00d || tag === 0xfffee0dd) {
+      if (length !== 0 || delimiters.pop() !== tag) throw new Error('DICOM シーケンスが不正です');
+    } else if (!delimiters.length && tag === pixelTag) {
+      if (length === 0 || start >= file.size || (end === null) !== encapsulated) {
+        throw new Error('Pixel Data の形式が不正です');
+      }
+      pixelData = { offset: start, length: end === null ? null : length };
+      break;
+    } else if (end === null) {
+      delimiters.push(tag === 0xfffee000 ? 0xfffee00d : 0xfffee0dd);
+    } else if (!delimiters.length && fields.has(tag) && length > 0 && length <= 4096) {
+      const view = await reader.view(start, length);
+      const type = fields.get(tag);
+      let value;
+      if (type === 'US') value = length === 2 ? String(view.getUint16(0, little)) : '';
+      else if (type === 'FD') value = length === 8 ? String(view.getFloat64(0, little)) : '';
+      else value = bytesToText(view, decoder);
+      values.set(tag, value);
+      if (tag === 0x00080005) decoder = textDecoderFor(value);
+    }
+    offset = end ?? start;
+  }
+
+  if (values.get(0x00080060) !== 'CT' || !ctClasses.has(values.get(0x00080016))) {
+    throw new Error('CT 画像オブジェクトの対象外です');
+  }
+  if (!pixelData || !values.get(0x0020000d) || !values.get(0x0020000e) || !values.get(0x00080018)
+      || !Number(values.get(0x00280010)) || !Number(values.get(0x00280011))) {
+    throw new Error('画像の識別情報、寸法、または Pixel Data が不足しています');
+  }
+  return { file, syntax, encapsulated, values, pixelData, realWorld, modalityLut };
+}
+
+function firstNumber(value) {
+  const first = value?.split('\\')[0]?.trim();
+  return first ? Number(first) : NaN;
+}
+
+async function readSlice(record) {
+  const get = tag => record.values.get(tag);
+  if (record.encapsulated) throw new Error('圧縮DICOMの画素表示には対応していません');
+  if (get(0x00080016) !== '1.2.840.10008.5.1.4.1.1.2' || numberOfFrames(record) !== 1) {
+    throw new Error('画像表示は従来型の単一フレームCTに対応しています');
+  }
+  const rows = Number(get(0x00280010));
+  const cols = Number(get(0x00280011));
+  const allocated = Number(get(0x00280100));
+  const stored = Number(get(0x00280101));
+  const high = Number(get(0x00280102));
+  const representation = Number(get(0x00280103));
+  const photo = get(0x00280004);
+  if (![8, 16].includes(allocated) || !Number.isInteger(stored) || stored < 1 || stored > allocated
+      || high !== stored - 1 || ![0, 1].includes(representation) || get(0x00280002) !== '1'
+      || !['MONOCHROME1', 'MONOCHROME2'].includes(photo)) {
+    throw new Error('対応外または不完全な画素形式です');
+  }
+  const count = rows * cols;
+  if (count > 16777216) throw new Error('画像寸法が表示上限を超えています');
+  const bytes = count * (allocated / 8);
+  if (record.pixelData.length !== bytes + bytes % 2) throw new Error('Pixel Data の長さが画像寸法と一致しません');
+  const slope = get(0x00281053) === undefined ? 1 : firstNumber(get(0x00281053));
+  const intercept = get(0x00281052) === undefined ? 0 : firstNumber(get(0x00281052));
+  if (!Number.isFinite(slope) || slope === 0 || !Number.isFinite(intercept)) {
+    throw new Error('Rescale Slope または Intercept が不正です');
+  }
+  const center = firstNumber(get(0x00281050));
+  const width = firstNumber(get(0x00281051));
+  const voi = get(0x00281056) || 'LINEAR';
+  const useDicomWindow = Number.isFinite(center) && Number.isFinite(width)
+    && (voi === 'LINEAR' ? width >= 1 : ['LINEAR_EXACT', 'SIGMOID'].includes(voi) && width > 0);
+  const wl = useDicomWindow ? center : 40;
+  const ww = useDicomWindow ? width : 400;
+  const mode = useDicomWindow ? voi : 'LINEAR';
+  const offset = record.pixelData.offset;
+  const raw = new DataView(await record.file.slice(offset, offset + bytes).arrayBuffer());
+  const little = record.syntax !== bigEndianUID;
+  const scale = 2 ** stored;
+  const invert = photo === 'MONOCHROME1';
+  return { rows, cols, count, raw, allocated, little, scale, representation, slope, intercept, invert,
+    initialWindow: { ww, wl, mode, source: useDicomWindow ? 'DICOM' : '既定値' } };
+}
+
+function samplePixel(slice, index) {
+  return rawSample(slice, index) * slice.slope + slice.intercept;
+}
+
+function windowPixels(slice, { ww, wl, mode }) {
+  const { count, invert } = slice;
+  const windowCenter = mode === 'LINEAR' ? wl - 0.5 : wl;
+  const windowWidth = mode === 'LINEAR' ? ww - 1 : ww;
+  const rgba = new Uint8ClampedArray(count * 4);
+  for (let index = 0; index < count; index++) {
+    const value = samplePixel(slice, index);
+    let gray;
+    if (mode === 'SIGMOID') gray = 255 / (1 + Math.exp(-4 * (value - wl) / ww));
+    else if (windowWidth === 0) gray = value > windowCenter ? 255 : 0;
+    else gray = Math.max(0, Math.min(255, ((value - windowCenter) / windowWidth + 0.5) * 255));
+    const level = Number.isFinite(value) ? (invert ? 255 - gray : gray) : 0;
+    const pixel = index * 4;
+    rgba[pixel] = rgba[pixel + 1] = rgba[pixel + 2] = level;
+    rgba[pixel + 3] = 255;
+  }
+  return rgba;
+}
+
+function filePath(file) {
+  return file.webkitRelativePath || file.name;
+}
+
+function numberOfFrames(record) {
+  const count = Number(record.values.get(0x00280008));
+  return Number.isSafeInteger(count) && count > 0 ? count : 1;
+}
+
+function instanceNumber(record) {
+  return Number(record.values.get(0x00200013) || Number.MAX_SAFE_INTEGER);
+}
+
+function geometryValues(record, tag, length) {
+  const parts = record.values.get(tag)?.split('\\');
+  if (!parts || parts.length !== length || parts.some(part => !part.trim())) return null;
+  const values = parts.map(Number);
+  return values.every(Number.isFinite) ? values : null;
+}
+
+const byId = id => document.getElementById(id);
+const slider = byId('slice-index');
+const radiusInput = byId('radius');
+const status = byId('status');
+const roiStatus = byId('roi-status');
+const progress = byId('progress');
+const clearButton = byId('clear');
+let activeReference = null;
+let roi = null;
+let renderVersion = 0;
+const panes = [['high', '高kV'], ['low', '低kV'], ['derived', '解析画像']].map(([id, label]) => {
+  const element = byId(id);
+  return { label, picker: element.querySelector('input'), group: null, image: element.querySelector('canvas'),
+    overlay: element.querySelector('[data-overlay]'), status: element.querySelector('.pane-status'), view: null };
+});
+
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function imageGeometry(record) {
+  const orientation = geometryValues(record, 0x00200037, 6);
+  const origin = geometryValues(record, 0x00200032, 3);
+  const spacing = geometryValues(record, 0x00280030, 2);
+  if (!orientation || !origin || !spacing?.every(value => value > 0)) return null;
+  const u = orientation.slice(0, 3), v = orientation.slice(3);
+  const un = Math.hypot(...u), vn = Math.hypot(...v);
+  if (Math.abs(un - 1) > 0.001 || Math.abs(vn - 1) > 0.001 || Math.abs(dot(u, v)) > 0.001) return null;
+  const x = u.map(value => value / un);
+  const y = v.map(value => value / vn);
+  const normal = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+  const length = Math.hypot(...normal);
+  return { origin, x, y, normal: normal.map(value => value / length), dy: spacing[0], dx: spacing[1] };
+}
+
+function imageToPatient(geometry, col, row) {
+  const { origin, x, y, dx, dy } = geometry;
+  return origin.map((value, axis) => value + col * dx * x[axis] + row * dy * y[axis]);
+}
+
+function patientToImage(geometry, patient) {
+  const relative = patient.map((value, axis) => value - geometry.origin[axis]);
+  return [dot(relative, geometry.x) / geometry.dx, dot(relative, geometry.y) / geometry.dy];
+}
+
+function planeOffset(geometry, patient) {
+  return dot(patient.map((value, axis) => value - geometry.origin[axis]), geometry.normal);
+}
+
+function matchSlice(reference, records) {
+  const geometry = reference.geometry;
+  const frame = reference.values.get(0x00200052);
+  if (!geometry || !frame) return { reason: '基準画像の位置情報または座標系UIDがありません' };
+  let closest = null;
+  let best = Infinity;
+  let tied = false;
+  for (const record of records) {
+    if (record.values.get(0x00200052) !== frame
+        || record.values.get(0x0020000d) !== reference.values.get(0x0020000d)
+        || !record.geometry || Math.abs(dot(geometry.normal, record.geometry.normal)) < 0.99999) continue;
+    const relative = record.geometry.origin.map((value, axis) => value - geometry.origin[axis]);
+    const distance = Math.abs(dot(relative, geometry.normal));
+    if (distance < best - 0.00001) {
+      closest = record;
+      best = distance;
+      tied = false;
+    } else if (Math.abs(distance - best) < 0.00001) tied = true;
+  }
+  if (!closest || best > 0.5) return { reason: '同じ検査・座標系に対応する断面がありません（許容差 0.5 mm）' };
+  if (tied) return { reason: '同じ距離の対応断面が複数あります' };
+  return { record: closest, distance: best };
+}
+
+async function skipUndefined(reader, offset, explicit, little, termination) {
+  const expected = [termination];
+  while (expected.length) {
+    const item = await readElement(reader, offset, explicit, little);
+    if (item.tag === 0xfffee00d || item.tag === 0xfffee0dd) {
+      if (item.length !== 0 || expected.pop() !== item.tag) throw new Error('値変換シーケンスが不正です');
+    } else if (item.end === null) {
+      expected.push(item.tag === 0xfffee000 ? 0xfffee00d : 0xfffee0dd);
+    }
+    offset = item.end ?? item.start;
+  }
+  return offset;
+}
+
+async function directElements(reader, parent, explicit, little, termination) {
+  const result = [];
+  let offset = parent.start;
+  while (parent.end === null || offset < parent.end) {
+    const element = await readElement(reader, offset, explicit, little);
+    if (element.tag === termination && parent.end === null && element.length === 0) return result;
+    if (element.tag === 0xfffee00d || element.tag === 0xfffee0dd) throw new Error('値変換シーケンスが不正です');
+    result.push(element);
+    offset = element.end ?? await skipUndefined(reader, element.start, explicit, little,
+      element.tag === 0xfffee000 ? 0xfffee00d : 0xfffee0dd);
+    if (parent.end !== null && offset > parent.end) throw new Error('値変換シーケンスの長さが不正です');
+  }
+  return result;
+}
+
+async function measurementMapping(record, slice) {
+  if (!record.realWorld) {
+    if (record.modalityLut) throw new Error('Modality LUTによる定量には未対応です');
+    const unit = record.values.get(0x00281054);
+    const original = record.values.get(0x00080008)?.split('\\')[0] === 'ORIGINAL';
+    const hasRescale = record.values.has(0x00281052) && record.values.has(0x00281053);
+    return { unit: unit || (original && hasRescale ? 'HU' : '単位記録なし'), convert: value => value * slice.slope + slice.intercept };
+  }
+
+  const reader = new FileReaderCache(record.file);
+  const explicit = record.syntax !== implicitUID;
+  const { little, representation } = slice;
+  const readChildren = (parent, end) => directElements(reader, parent, explicit, little, end);
+  const entries = await readChildren(record.realWorld, 0xfffee0dd);
+  if (entries.length !== 1 || entries[0].tag !== 0xfffee000) throw new Error('複数の実世界値変換があり、定量に使う変換を特定できません');
+  const elements = new Map((await readChildren(entries[0], 0xfffee00d)).map(e => [e.tag, e]));
+  const data = async (tag, length) => {
+    const element = elements.get(tag);
+    if (element?.length !== length) throw new Error('実世界値変換の係数または範囲が不正です');
+    return reader.view(element.start, length);
+  };
+  const rangeValue = async tag => {
+    const view = await data(tag, 2);
+    return representation === 1 ? view.getInt16(0, little) : view.getUint16(0, little);
+  };
+  const first = await rangeValue(0x00409216), last = await rangeValue(0x00409211);
+  if (last < first) throw new Error('実世界値変換の適用範囲が不正です');
+  let convert;
+  if (elements.has(0x00409212)) {
+    const lut = await data(0x00409212, 8 * (last - first + 1));
+    convert = value => value >= first && value <= last ? lut.getFloat64((value - first) * 8, little) : NaN;
+  } else {
+    const slope = (await data(0x00409225, 8)).getFloat64(0, little);
+    const intercept = (await data(0x00409224, 8)).getFloat64(0, little);
+    if (!Number.isFinite(slope) || !Number.isFinite(intercept)) throw new Error('実世界値変換の係数が不正です');
+    convert = value => value >= first && value <= last ? value * slope + intercept : NaN;
+  }
+  let unit = '単位記録なし';
+  if (elements.has(0x004008ea)) {
+    const unitItems = await readChildren(elements.get(0x004008ea), 0xfffee0dd);
+    if (unitItems.length === 1 && unitItems[0].tag === 0xfffee000) {
+      const codes = await readChildren(unitItems[0], 0xfffee00d);
+      const codeText = async tag => {
+        const item = codes.find(e => e.tag === tag);
+        return item?.length > 0 && item.length < 512 ? bytesToText(await reader.view(item.start, item.length)) : '';
+      };
+      const code = await codeText(0x00080100);
+      const meaning = await codeText(0x00080104);
+      unit = /^Hounsfield Units?$/i.test(meaning) ? 'HU' : (meaning || code || unit);
+    }
+  }
+  return { unit, convert };
+}
+
+function rawSample(slice, index) {
+  const { raw, allocated, little, scale, representation } = slice;
+  const word = allocated === 16 ? raw.getUint16(index * 2, little) : raw.getUint8(index);
+  const bits = word % scale;
+  return representation === 1 && bits >= scale / 2 ? bits - scale : bits;
+}
+
+function paddingRange(record, slice) {
+  if (!record.values.has(0x00280120)) return null;
+  const signed = value => {
+    const n = Number(value) % slice.scale;
+    return slice.representation === 1 && n >= slice.scale / 2 ? n - slice.scale : n;
+  };
+  const first = signed(record.values.get(0x00280120));
+  const last = signed(record.values.get(0x00280121) ?? record.values.get(0x00280120));
+  return [Math.min(first, last), Math.max(first, last)];
+}
+
+function roiStatistics(view, col, row, radius) {
+  const { slice, record, mapping, padding } = view;
+  const { dx, dy } = record.geometry;
+  const rx = radius / dx, ry = radius / dy;
+  const clipped = col - rx < -0.5 || row - ry < -0.5 || col + rx > slice.cols - 0.5 || row + ry > slice.rows - 0.5;
+  const colMin = Math.max(0, Math.ceil(col - rx)), colMax = Math.min(slice.cols - 1, Math.floor(col + rx));
+  const rowMin = Math.max(0, Math.ceil(row - ry)), rowMax = Math.min(slice.rows - 1, Math.floor(row + ry));
+  let n = 0, mean = 0, m2 = 0, min = Infinity, max = -Infinity, excluded = 0;
+  for (let y = rowMin; y <= rowMax; y++) {
+    for (let x = colMin; x <= colMax; x++) {
+      if (((x - col) * dx) ** 2 + ((y - row) * dy) ** 2 > radius ** 2 + 1e-9) continue;
+      const stored = rawSample(slice, y * slice.cols + x);
+      if (padding && stored >= padding[0] && stored <= padding[1]) {
+        excluded++;
+        continue;
+      }
+      const value = mapping.convert(stored);
+      if (!Number.isFinite(value)) {
+        excluded++;
+        continue;
+      }
+      n++;
+      const delta = value - mean;
+      mean += delta / n;
+      m2 += delta * (value - mean);
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+  }
+  return { n, mean, sd: n > 1 ? Math.sqrt(Math.max(0, m2 / (n - 1))) : NaN, min, max, excluded, clipped };
+}
+
+function configureCanvas(canvas, slice, geometry) {
+  canvas.width = slice.cols;
+  canvas.height = slice.rows;
+  const ratio = geometry ? (slice.cols * geometry.dx) / (slice.rows * geometry.dy) : slice.cols / slice.rows;
+  canvas.style.setProperty('--ratio', ratio);
+  canvas.hidden = false;
+}
+
+function renderResults() {
+  const table = byId('results');
+  table.replaceChildren();
+  clearButton.disabled = !roi;
+  if (!radiusInput.validity.valid || !Number.isFinite(radiusInput.valueAsNumber)) {
+    roiStatus.textContent = 'ROI半径を0.1〜500 mmで入力してください。';
+  } else if (roi) {
+    roiStatus.textContent = '円形ROI ｜ 半径 ' + roi.radius + ' mm ｜ 面積 ' + (Math.PI * roi.radius ** 2).toFixed(1) + ' mm²';
+  } else roiStatus.textContent = '画像をクリックして円形ROIを配置します。';
+  const format = value => Number.isFinite(value) ? value.toLocaleString('ja-JP', { maximumFractionDigits: 4, useGrouping: false }) : '—';
+  for (const pane of panes) {
+    const view = pane.view;
+    let cells = ['—', '—', '—', '—', '—', view?.mapping?.unit || view?.mappingError || '—'];
+    if (view) {
+      const ctx = pane.overlay.getContext('2d');
+      ctx.clearRect(0, 0, pane.overlay.width, pane.overlay.height);
+      if (roi && view.record.geometry) {
+        const distance = Math.abs(planeOffset(view.record.geometry, roi.patient));
+        if (distance > 0.50001) {
+          cells[5] = 'ROI位置の断面差が0.5 mmを超えています';
+        } else {
+          const [col, row] = patientToImage(view.record.geometry, roi.patient);
+          const { dx, dy } = view.record.geometry;
+          ctx.beginPath();
+          ctx.ellipse(col + 0.5, row + 0.5, roi.radius / dx, roi.radius / dy, 0, 0, Math.PI * 2);
+          ctx.lineWidth = Math.max(1.5, view.slice.cols / 240);
+          ctx.strokeStyle = '#55ffcc';
+          ctx.stroke();
+          if (view.mapping) {
+            const m = roiStatistics(view, col, row, roi.radius);
+            const warning = [m.clipped ? '画像端で一部欠損' : '', m.excluded ? '除外 ' + m.excluded + '画素' : '',
+              m.n ? '' : '有効画素なし'].filter(Boolean);
+            cells = [m.n, m.n ? format(m.mean) : '—', format(m.sd), format(m.min), format(m.max),
+              [view.mapping.unit, ...warning].join(' ｜ ')];
+          }
+        }
+      }
+    }
+    const row = table.insertRow();
+    const heading = document.createElement('th');
+    heading.scope = 'row';
+    heading.textContent = pane.label;
+    row.append(heading);
+    for (const value of cells) row.insertCell().textContent = value;
+  }
+}
+
+async function showPane(pane, match, version) {
+  pane.view = null;
+  pane.image.hidden = true;
+  pane.overlay.hidden = true;
+  if (!match.record) {
+    pane.status.textContent = match.reason;
+    return;
+  }
+  pane.status.textContent = '画像を読み込み中…';
+  const record = match.record;
+  try {
+    const slice = await readSlice(record);
+    if (version !== renderVersion) return;
+    let mapping = null, mappingError = '';
+    try {
+      mapping = await measurementMapping(record, slice);
+    } catch (error) {
+      mappingError = error.message;
+    }
+    if (version !== renderVersion) return;
+    configureCanvas(pane.image, slice, record.geometry);
+    configureCanvas(pane.overlay, slice, record.geometry);
+    pane.image.getContext('2d').putImageData(new ImageData(windowPixels(slice, slice.initialWindow), slice.cols, slice.rows), 0, 0);
+    pane.view = { record, slice, mapping, mappingError, padding: paddingRange(record, slice) };
+    const offset = match.distance === undefined ? '' : ' ｜ 基準との差 ' + match.distance.toFixed(2) + ' mm';
+    const geometryError = record.geometry ? '' : ' ｜ 位置情報がなくROIは配置できません';
+    pane.status.textContent = (pane.group?.label || '') + ' ｜ ' + slice.cols + ' × ' + slice.rows + offset + geometryError + (mappingError ? ' ｜ ' + mappingError : '');
+  } catch (error) {
+    if (version !== renderVersion) return;
+    pane.image.hidden = true;
+    pane.overlay.hidden = true;
+    pane.status.textContent = error.message;
+  }
+}
+
+function selectedGroup(pane) {
+  return pane.group;
+}
+
+async function showSection() {
+  const version = ++renderVersion;
+  const high = selectedGroup(panes[0]);
+  const index = slider.valueAsNumber;
+  const reference = high?.records[index];
+  if (reference !== activeReference) roi = null;
+  activeReference = reference;
+  byId('slice-label').textContent = reference ? '基準断面 ' + (index + 1) + ' / ' + high.records.length : '基準断面';
+  const jobs = panes.map((pane, i) => {
+    const group = selectedGroup(pane);
+    if (!group) return showPane(pane, { reason: 'シリーズを選択してください' }, version);
+    if (!reference) return showPane(pane, { record: group.records[Math.floor(group.records.length / 2)] }, version);
+    return showPane(pane, i === 0 ? { record: reference } : matchSlice(reference, group.records), version);
+  });
+  renderResults();
+  await Promise.all(jobs);
+  if (version === renderVersion) renderResults();
+}
+
+function resetSlider() {
+  const high = selectedGroup(panes[0]);
+  slider.max = Math.max(0, (high?.records.length || 0) - 1);
+  slider.value = Math.floor(Number(slider.max) / 2);
+  slider.disabled = Number(slider.max) === 0;
+}
+
+function prepareGroups(records) {
+  const buckets = new Map();
+  const seen = new Set();
+  for (const record of records) {
+    const uid = record.values.get(0x00080018);
+    if (seen.has(uid)) continue;
+    seen.add(uid);
+    const key = record.values.get(0x0020000d) + '/' + record.values.get(0x0020000e);
+    if (!buckets.has(key)) buckets.set(key, []);
+    record.geometry = imageGeometry(record);
+    buckets.get(key).push(record);
+  }
+  return [...buckets.values()].map(list => {
+    const normal = list.find(record => record.geometry)?.geometry.normal;
+    list.sort((a, b) => {
+      const byPosition = normal && a.geometry && b.geometry
+        ? dot(a.geometry.origin, normal) - dot(b.geometry.origin, normal) : 0;
+      return byPosition || instanceNumber(a) - instanceNumber(b) || filePath(a.file).localeCompare(filePath(b.file), 'ja', { numeric: true });
+    });
+    const first = list[0], v = first.values;
+    const name = v.get(0x0008103e) || ('Series ' + (v.get(0x00200011) || '—'));
+    return { records: list, label: name + ' ｜ ' + list.length + '枚' };
+  });
+}
+
+async function loadSeries(pane, files) {
+  for (const panel of panes) panel.picker.disabled = true;
+  progress.max = files.length;
+  progress.value = 0;
+  progress.hidden = false;
+  const records = [];
+  try {
+    let seriesKey = null;
+    for (const [index, file] of files.entries()) {
+      let record;
+      try {
+        record = await readDicom(file);
+      } catch {
+        // Non-DICOM files can be present beside the selected series.
+      }
+      if (record) {
+        const key = record.values.get(0x0020000d) + '/' + record.values.get(0x0020000e);
+        if (seriesKey !== null && key !== seriesKey) {
+          throw new Error('複数のシリーズが含まれています。1シリーズ分のフォルダを選んでください。');
+        }
+        seriesKey = key;
+        if (!record.encapsulated && numberOfFrames(record) === 1
+            && record.values.get(0x00080016) === '1.2.840.10008.5.1.4.1.1.2') records.push(record);
+      }
+      if (index % 24 === 0 || index + 1 === files.length) {
+        progress.value = index + 1;
+        status.textContent = pane.label + 'のヘッダー確認中… ' + (index + 1) + ' / ' + files.length;
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    const [group] = prepareGroups(records);
+    if (!group) throw new Error('対応する非圧縮・単一フレームCTが見つかりません。');
+    pane.group = group;
+    if (pane === panes[0]) resetSlider();
+    status.textContent = panes.map(panel => panel.label + ' ' + (panel.group?.records.length ?? '未選択')).join(' ｜ ');
+    await showSection();
+  } finally {
+    progress.hidden = true;
+    for (const panel of panes) panel.picker.disabled = false;
+  }
+}
+
+for (const pane of panes) {
+  pane.picker.addEventListener('change', () => {
+    const files = Array.from(pane.picker.files);
+    pane.picker.value = '';
+    if (files.length) loadSeries(pane, files).catch(error => {
+      status.textContent = pane.label + '：' + error.message;
+    });
+  });
+  pane.overlay.addEventListener('click', event => {
+    const geometry = pane.view?.record.geometry;
+    const reference = activeReference?.geometry;
+    if (!geometry || !reference || !radiusInput.validity.valid || !Number.isFinite(radiusInput.valueAsNumber)) return;
+    const rect = pane.overlay.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const col = (event.clientX - rect.left) / rect.width * pane.overlay.width - 0.5;
+    const row = (event.clientY - rect.top) / rect.height * pane.overlay.height - 0.5;
+    const patient = imageToPatient(geometry, col, row);
+    const offset = planeOffset(reference, patient);
+    roi = { patient: patient.map((value, axis) => value - offset * reference.normal[axis]), radius: radiusInput.valueAsNumber };
+    renderResults();
+  });
+}
+clearButton.addEventListener('click', () => { roi = null; renderResults(); });
+radiusInput.addEventListener('input', () => {
+  if (roi && radiusInput.validity.valid && Number.isFinite(radiusInput.valueAsNumber)) roi.radius = radiusInput.valueAsNumber;
+  renderResults();
+});
+slider.addEventListener('input', () => { void showSection(); });
+renderResults();
+</script>
+</body>
+</html>
